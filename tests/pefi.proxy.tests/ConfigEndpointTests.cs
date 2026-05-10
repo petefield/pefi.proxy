@@ -3,10 +3,9 @@ using System.Net.Http.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 using NSubstitute;
-using pefi.dynamicdns.Services;
-using pefi.Rabbit;
+using pefi.persistence;
+using PeFi.Proxy.Models;
 using Xunit;
 
 namespace PeFi.Proxy.Tests;
@@ -23,26 +22,22 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
             {
                 config.AddInMemoryCollection(new Dictionary<string, string?>
                 {
-                    ["ServiceManager:baseurl"] = "http://test-service-manager",
-                    ["Messaging:address"] = "localhost",
-                    ["Messaging:username"] = "guest",
-                    ["Messaging:password"] = "guest",
+                    ["MongoDB:ConnectionString"] = "mongodb://localhost:27017",
                 });
             });
 
             builder.ConfigureServices(services =>
             {
-                // Replace IMessageBroker with a mock to avoid connecting to RabbitMQ
-                var messageBroker = Substitute.For<IMessageBroker>();
-                var topic = Substitute.For<ITopic>();
-                messageBroker.CreateTopic(Arg.Any<string>()).Returns(Task.FromResult(topic));
-                services.Replace(ServiceDescriptor.Singleton(messageBroker));
-
-                // Replace the HTTP client handler for ServiceManagerClient to avoid
-                // making real network calls to the Service Manager
-                services.AddHttpClient<ServiceManagerClient>()
-                    .ConfigurePrimaryHttpMessageHandler(
-                        () => new MockHttpMessageHandler([]));
+                var dataStore = Substitute.For<IDataStore>();
+                dataStore.Get<PersistedRoute>(Arg.Any<string>(), Arg.Any<string>())
+                    .Returns(Task.FromResult(Enumerable.Empty<PersistedRoute>()));
+                dataStore.Get<PersistedCluster>(Arg.Any<string>(), Arg.Any<string>())
+                    .Returns(Task.FromResult(Enumerable.Empty<PersistedCluster>()));
+                dataStore.Add<PersistedRoute>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<PersistedRoute>())
+                    .Returns(Task.FromResult(new PersistedRoute()));
+                dataStore.Add<PersistedCluster>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<PersistedCluster>())
+                    .Returns(Task.FromResult(new PersistedCluster()));
+                services.AddSingleton(dataStore);
             });
         });
     }
@@ -51,9 +46,7 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
     public async Task GetConfig_ReturnsOk()
     {
         var client = _factory.CreateClient();
-
         var response = await client.GetAsync("/config");
-
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
@@ -61,10 +54,8 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
     public async Task GetConfig_ReturnsJsonWithRoutesAndClusters()
     {
         var client = _factory.CreateClient();
-
         var response = await client.GetAsync("/config");
         response.EnsureSuccessStatusCode();
-
         var body = await response.Content.ReadFromJsonAsync<ConfigResponse>();
         Assert.NotNull(body);
         Assert.NotNull(body.routes);
@@ -75,13 +66,10 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
     public async Task GetConfig_IncludesStaticRoutesFromAppSettings()
     {
         var client = _factory.CreateClient();
-
         var response = await client.GetAsync("/config");
         response.EnsureSuccessStatusCode();
-
         var body = await response.Content.ReadFromJsonAsync<ConfigResponse>();
         Assert.NotNull(body);
-        // The static route "immich" is defined in appsettings.json
         Assert.Contains(body.routes, r => r.routeId == "immich");
     }
 
@@ -89,17 +77,106 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
     public async Task GetConfig_ContentTypeIsJson()
     {
         var client = _factory.CreateClient();
-
         var response = await client.GetAsync("/config");
-
         Assert.Equal("application/json", response.Content.Headers.ContentType?.MediaType);
     }
 
-    // Simple response model for deserialization
-    private record ConfigResponse(
-        RouteEntry[] routes,
-        ClusterEntry[] clusters);
+    [Fact]
+    public async Task CreateCluster_ReturnsCreated()
+    {
+        var client = _factory.CreateClient();
+        var response = await client.PostAsJsonAsync("/clusters", new
+        {
+            clusterId = "test-cluster",
+            destinations = new Dictionary<string, string> { ["destination1"] = "http://host.docker.internal:9090" }
+        });
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+    }
 
+    [Fact]
+    public async Task CreateCluster_AppearsInConfig()
+    {
+        var client = _factory.CreateClient();
+        await client.PostAsJsonAsync("/clusters", new
+        {
+            clusterId = "cluster-for-config-test",
+            destinations = new Dictionary<string, string> { ["destination1"] = "http://host.docker.internal:9091" }
+        });
+
+        var configResponse = await client.GetAsync("/config");
+        var body = await configResponse.Content.ReadFromJsonAsync<ConfigResponse>();
+        Assert.NotNull(body);
+        Assert.Contains(body.clusters, c => c.clusterId == "cluster-for-config-test");
+    }
+
+    [Fact]
+    public async Task CreateRoute_WithExistingCluster_AddsRouteToConfig()
+    {
+        var client = _factory.CreateClient();
+
+        await client.PostAsJsonAsync("/clusters", new
+        {
+            clusterId = "my-cluster",
+            destinations = new Dictionary<string, string> { ["destination1"] = "http://host.docker.internal:7070" }
+        });
+
+        var createResponse = await client.PostAsJsonAsync("/routes", new
+        {
+            routeId = "new-route",
+            clusterId = "my-cluster",
+            host = "new-route.pefi.co.uk",
+            path = "/api/{**catch-all}"
+        });
+
+        Assert.Equal(HttpStatusCode.Created, createResponse.StatusCode);
+
+        var configResponse = await client.GetAsync("/config");
+        var body = await configResponse.Content.ReadFromJsonAsync<ConfigResponse>();
+        Assert.NotNull(body);
+        Assert.Contains(body.routes, r => r.routeId == "new-route" && r.clusterId == "my-cluster");
+    }
+
+    [Fact]
+    public async Task CreateRoute_WithNonExistentCluster_ReturnsUnprocessableEntity()
+    {
+        var client = _factory.CreateClient();
+        var response = await client.PostAsJsonAsync("/routes", new
+        {
+            routeId = "orphan-route",
+            clusterId = "does-not-exist",
+            host = "orphan.pefi.co.uk"
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task CreateRoute_WithExistingRouteId_ReturnsConflict()
+    {
+        var client = _factory.CreateClient();
+        // "immich" route exists in appsettings.json; its cluster also exists there
+        var response = await client.PostAsJsonAsync("/routes", new
+        {
+            routeId = "immich",
+            clusterId = "immich",
+            host = "duplicate.pefi.co.uk"
+        });
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task CreateCluster_WithoutDestinations_ReturnsBadRequest()
+    {
+        var client = _factory.CreateClient();
+        var response = await client.PostAsJsonAsync("/clusters", new
+        {
+            clusterId = "empty-cluster",
+            destinations = new Dictionary<string, string>()
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    // Simple response models for deserialization
+    private record ConfigResponse(RouteEntry[] routes, ClusterEntry[] clusters);
     private record RouteEntry(string routeId, string clusterId);
     private record ClusterEntry(string clusterId);
 }

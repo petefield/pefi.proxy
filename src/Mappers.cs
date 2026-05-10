@@ -1,39 +1,28 @@
-﻿using pefi.dynamicdns.Services;
+﻿using PeFi.Proxy.Models;
 using Yarp.ReverseProxy.Configuration;
 
 namespace PeFi.Proxy;
-public static class  Mappers
+public static class Mappers
 {
-    public static RouteConfig? ToRouteConfig(this GetServiceResponse service)
-    {
-        if (service.hostName == null)
-            return null;
-
-        return new RouteConfig
+    public static RouteConfig ToRouteConfig(this PersistedRoute route) =>
+        new RouteConfig
         {
-            RouteId = service.serviceName!,
-            ClusterId = service.serviceName,
+            RouteId = route.RouteId,
+            ClusterId = route.ClusterId,
             Match = new RouteMatch
             {
-                Hosts = [ $"{service.hostName}.pefi.co.uk" ],
+                Hosts = [route.Host],
+                Path = route.Path
             }
         };
-    }
 
-
-    public static ClusterConfig? ToClusterConfig(this GetServiceResponse service)
-    {
-
-        if (service.hostPortNumber == null)
-            return null;
-
-        return new ClusterConfig
+    public static ClusterConfig ToClusterConfig(this PersistedCluster cluster) =>
+        new ClusterConfig
         {
-            ClusterId = service.serviceName!,
-            Destinations = new Dictionary<string, DestinationConfig>(StringComparer.OrdinalIgnoreCase)
-            {
-                { service.serviceName!, new DestinationConfig() { Address = $"http://host.docker.internal:{service.hostPortNumber}" } }
-            }
+            ClusterId = cluster.ClusterId,
+            Destinations = cluster.Destinations.ToDictionary(
+                kvp => kvp.Key,
+                kvp => new DestinationConfig { Address = kvp.Value },
+                StringComparer.OrdinalIgnoreCase)
         };
-    }
 }

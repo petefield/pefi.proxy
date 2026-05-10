@@ -1,9 +1,9 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
-using pefi.dynamicdns.Services;
-using pefi.Rabbit;
+using pefi.persistence;
 using PeFi.Proxy;
+using PeFi.Proxy.Models;
 using Yarp.ReverseProxy.Configuration;
 using Xunit;
 
@@ -19,239 +19,110 @@ public class ProxyConfigUpdaterTests
         return sp.GetRequiredService<InMemoryConfigProvider>();
     }
 
-    [Fact]
-    public async Task ExecuteAsync_CreatesEventsTopic()
+    private static IDataStore EmptyDataStore()
     {
-        // Arrange
-        var messageBroker = Substitute.For<IMessageBroker>();
-        var topic = Substitute.For<ITopic>();
-        messageBroker.CreateTopic("Events").Returns(Task.FromResult(topic));
-
-        using var handler = new MockHttpMessageHandler([]);
-        var httpClient = new HttpClient(handler) { BaseAddress = new Uri("http://test") };
-        var serviceManagerClient = new ServiceManagerClient(httpClient);
-        var configProvider = CreateConfigProvider();
-
-        var updater = new ProxyConfig(
-            NullLogger<ProxyConfig>.Instance,
-            messageBroker,
-            configProvider,
-            serviceManagerClient);
-
-        // Act
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
-        await updater.StartAsync(cts.Token);
-        await Task.Delay(100);
-        await updater.StopAsync(CancellationToken.None);
-
-        // Assert
-        await messageBroker.Received(1).CreateTopic("Events");
+        var dataStore = Substitute.For<IDataStore>();
+        dataStore.Get<PersistedRoute>(Arg.Any<string>(), Arg.Any<string>())
+            .Returns(Task.FromResult(Enumerable.Empty<PersistedRoute>()));
+        dataStore.Get<PersistedCluster>(Arg.Any<string>(), Arg.Any<string>())
+            .Returns(Task.FromResult(Enumerable.Empty<PersistedCluster>()));
+        return dataStore;
     }
 
     [Fact]
-    public async Task ExecuteAsync_SubscribesToEventsServicePattern()
+    public async Task ExecuteAsync_WithNoPersistedData_UpdatesConfigWithEmptyCollections()
     {
-        // Arrange
-        var messageBroker = Substitute.For<IMessageBroker>();
-        var topic = Substitute.For<ITopic>();
-        messageBroker.CreateTopic("Events").Returns(Task.FromResult(topic));
-
-        using var handler = new MockHttpMessageHandler([]);
-        var httpClient = new HttpClient(handler) { BaseAddress = new Uri("http://test") };
-        var serviceManagerClient = new ServiceManagerClient(httpClient);
         var configProvider = CreateConfigProvider();
+        var updater = new ProxyConfig(NullLogger<ProxyConfig>.Instance, configProvider, EmptyDataStore());
 
-        var updater = new ProxyConfig(
-            NullLogger<ProxyConfig>.Instance,
-            messageBroker,
-            configProvider,
-            serviceManagerClient);
-
-        // Act
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
-        await updater.StartAsync(cts.Token);
-        await Task.Delay(100);
-        await updater.StopAsync(CancellationToken.None);
-
-        // Assert
-        await topic.Received(1).Subscribe(
-            Arg.Is<string>(s => s == "events.service.#"),
-            Arg.Any<Func<string, object, Task>>());
-    }
-
-    [Fact]
-    public async Task ExecuteAsync_LoadsServicesOnStartup()
-    {
-        // Arrange
-        var messageBroker = Substitute.For<IMessageBroker>();
-        var topic = Substitute.For<ITopic>();
-        messageBroker.CreateTopic("Events").Returns(Task.FromResult(topic));
-
-        var services = new List<GetServiceResponse>
-        {
-            new() { serviceName = "api", hostName = "api", hostPortNumber = "8080" }
-        };
-
-        using var handler = new MockHttpMessageHandler(services);
-        var httpClient = new HttpClient(handler) { BaseAddress = new Uri("http://test") };
-        var serviceManagerClient = new ServiceManagerClient(httpClient);
-        var configProvider = CreateConfigProvider();
-
-        var updater = new ProxyConfig(
-            NullLogger<ProxyConfig>.Instance,
-            messageBroker,
-            configProvider,
-            serviceManagerClient);
-
-        // Act
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
-        await updater.StartAsync(cts.Token);
-        await Task.Delay(100);
-        await updater.StopAsync(CancellationToken.None);
-
-        // Assert - initial load should have hit the HTTP endpoint
-        Assert.True(handler.RequestCount >= 1, "Should have called Get_All_ServicesAsync at least once on startup");
-    }
-
-    [Fact]
-    public async Task ExecuteAsync_UpdatesConfigProviderWithRoutes()
-    {
-        // Arrange
-        var messageBroker = Substitute.For<IMessageBroker>();
-        var topic = Substitute.For<ITopic>();
-        messageBroker.CreateTopic("Events").Returns(Task.FromResult(topic));
-
-        var services = new List<GetServiceResponse>
-        {
-            new() { serviceName = "api", hostName = "api", hostPortNumber = "8080" },
-            new() { serviceName = "web", hostName = "web", hostPortNumber = "3000" }
-        };
-
-        using var handler = new MockHttpMessageHandler(services);
-        var httpClient = new HttpClient(handler) { BaseAddress = new Uri("http://test") };
-        var serviceManagerClient = new ServiceManagerClient(httpClient);
-        var configProvider = CreateConfigProvider();
-
-        var updater = new ProxyConfig(
-            NullLogger<ProxyConfig>.Instance,
-            messageBroker,
-            configProvider,
-            serviceManagerClient);
-
-        // Act
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
         await updater.StartAsync(cts.Token);
-        await Task.Delay(200);
+        await Task.Delay(100);
         await updater.StopAsync(CancellationToken.None);
 
-        // Assert
+        var config = configProvider.GetConfig();
+        Assert.Empty(config.Routes);
+        Assert.Empty(config.Clusters);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_LoadsPersistedRoutesFromDatabase()
+    {
+        var dataStore = Substitute.For<IDataStore>();
+        dataStore.Get<PersistedRoute>(Arg.Any<string>(), Arg.Any<string>())
+            .Returns(Task.FromResult<IEnumerable<PersistedRoute>>(
+            [
+                new PersistedRoute { Id = "api", RouteId = "api", ClusterId = "api-cluster", Host = "api.pefi.co.uk" }
+            ]));
+        dataStore.Get<PersistedCluster>(Arg.Any<string>(), Arg.Any<string>())
+            .Returns(Task.FromResult<IEnumerable<PersistedCluster>>(
+            [
+                new PersistedCluster
+                {
+                    Id = "api-cluster",
+                    ClusterId = "api-cluster",
+                    Destinations = new Dictionary<string, string> { ["destination1"] = "http://host.docker.internal:8080" }
+                }
+            ]));
+
+        var configProvider = CreateConfigProvider();
+        var updater = new ProxyConfig(NullLogger<ProxyConfig>.Instance, configProvider, dataStore);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+        await updater.StartAsync(cts.Token);
+        await Task.Delay(100);
+        await updater.StopAsync(CancellationToken.None);
+
+        var config = configProvider.GetConfig();
+        Assert.Single(config.Routes);
+        Assert.Equal("api", config.Routes[0].RouteId);
+        Assert.Single(config.Clusters);
+        Assert.Equal("api-cluster", config.Clusters[0].ClusterId);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_LoadsMultiplePersistedRoutes()
+    {
+        var dataStore = Substitute.For<IDataStore>();
+        dataStore.Get<PersistedRoute>(Arg.Any<string>(), Arg.Any<string>())
+            .Returns(Task.FromResult<IEnumerable<PersistedRoute>>(
+            [
+                new PersistedRoute { Id = "api", RouteId = "api", ClusterId = "api", Host = "api.pefi.co.uk" },
+                new PersistedRoute { Id = "web", RouteId = "web", ClusterId = "web", Host = "web.pefi.co.uk" }
+            ]));
+        dataStore.Get<PersistedCluster>(Arg.Any<string>(), Arg.Any<string>())
+            .Returns(Task.FromResult<IEnumerable<PersistedCluster>>(
+            [
+                new PersistedCluster { Id = "api", ClusterId = "api", Destinations = new() { ["d1"] = "http://host.docker.internal:8080" } },
+                new PersistedCluster { Id = "web", ClusterId = "web", Destinations = new() { ["d1"] = "http://host.docker.internal:3000" } }
+            ]));
+
+        var configProvider = CreateConfigProvider();
+        var updater = new ProxyConfig(NullLogger<ProxyConfig>.Instance, configProvider, dataStore);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+        await updater.StartAsync(cts.Token);
+        await Task.Delay(100);
+        await updater.StopAsync(CancellationToken.None);
+
         var config = configProvider.GetConfig();
         Assert.Equal(2, config.Routes.Count);
         Assert.Equal(2, config.Clusters.Count);
     }
 
     [Fact]
-    public async Task ExecuteAsync_FiltersServicesWithNullHostName()
+    public async Task ExecuteAsync_QueriesCorrectDatabaseAndCollection()
     {
-        // Arrange
-        var messageBroker = Substitute.For<IMessageBroker>();
-        var topic = Substitute.For<ITopic>();
-        messageBroker.CreateTopic("Events").Returns(Task.FromResult(topic));
-
-        var services = new List<GetServiceResponse>
-        {
-            new() { serviceName = "api", hostName = "api", hostPortNumber = "8080" },
-            new() { serviceName = "internal", hostName = null, hostPortNumber = "9090" }
-        };
-
-        using var handler = new MockHttpMessageHandler(services);
-        var httpClient = new HttpClient(handler) { BaseAddress = new Uri("http://test") };
-        var serviceManagerClient = new ServiceManagerClient(httpClient);
+        var dataStore = EmptyDataStore();
         var configProvider = CreateConfigProvider();
+        var updater = new ProxyConfig(NullLogger<ProxyConfig>.Instance, configProvider, dataStore);
 
-        var updater = new ProxyConfig(
-            NullLogger<ProxyConfig>.Instance,
-            messageBroker,
-            configProvider,
-            serviceManagerClient);
-
-        // Act
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
         await updater.StartAsync(cts.Token);
-        await Task.Delay(200);
+        await Task.Delay(100);
         await updater.StopAsync(CancellationToken.None);
 
-        // Assert - only the service with a hostName should produce a route
-        var config = configProvider.GetConfig();
-        Assert.Single(config.Routes);
-        Assert.Equal("api", config.Routes[0].RouteId);
-    }
-
-    [Fact]
-    public async Task ExecuteAsync_FiltersServicesWithNullPortNumber()
-    {
-        // Arrange
-        var messageBroker = Substitute.For<IMessageBroker>();
-        var topic = Substitute.For<ITopic>();
-        messageBroker.CreateTopic("Events").Returns(Task.FromResult(topic));
-
-        var services = new List<GetServiceResponse>
-        {
-            new() { serviceName = "api", hostName = "api", hostPortNumber = "8080" },
-            new() { serviceName = "proxy", hostName = "proxy", hostPortNumber = null }
-        };
-
-        using var handler = new MockHttpMessageHandler(services);
-        var httpClient = new HttpClient(handler) { BaseAddress = new Uri("http://test") };
-        var serviceManagerClient = new ServiceManagerClient(httpClient);
-        var configProvider = CreateConfigProvider();
-
-        var updater = new ProxyConfig(
-            NullLogger<ProxyConfig>.Instance,
-            messageBroker,
-            configProvider,
-            serviceManagerClient);
-
-        // Act
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
-        await updater.StartAsync(cts.Token);
-        await Task.Delay(200);
-        await updater.StopAsync(CancellationToken.None);
-
-        // Assert - only the service with a hostPortNumber should produce a cluster
-        var config = configProvider.GetConfig();
-        Assert.Single(config.Clusters);
-        Assert.Equal("api", config.Clusters[0].ClusterId);
-    }
-
-    [Fact]
-    public async Task ExecuteAsync_WithNoServices_UpdatesConfigWithEmptyCollections()
-    {
-        // Arrange
-        var messageBroker = Substitute.For<IMessageBroker>();
-        var topic = Substitute.For<ITopic>();
-        messageBroker.CreateTopic("Events").Returns(Task.FromResult(topic));
-
-        using var handler = new MockHttpMessageHandler([]);
-        var httpClient = new HttpClient(handler) { BaseAddress = new Uri("http://test") };
-        var serviceManagerClient = new ServiceManagerClient(httpClient);
-        var configProvider = CreateConfigProvider();
-
-        var updater = new ProxyConfig(
-            NullLogger<ProxyConfig>.Instance,
-            messageBroker,
-            configProvider,
-            serviceManagerClient);
-
-        // Act
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
-        await updater.StartAsync(cts.Token);
-        await Task.Delay(200);
-        await updater.StopAsync(CancellationToken.None);
-
-        // Assert
-        var config = configProvider.GetConfig();
-        Assert.Empty(config.Routes);
-        Assert.Empty(config.Clusters);
+        await dataStore.Received(1).Get<PersistedRoute>("pefi", "routes");
+        await dataStore.Received(1).Get<PersistedCluster>("pefi", "clusters");
     }
 }

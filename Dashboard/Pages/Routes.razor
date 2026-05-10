@@ -1,0 +1,176 @@
+@page "/routes"
+@inject HttpClient Http
+
+<PageTitle>Routes - PeFi Proxy</PageTitle>
+
+<h1>Proxy Routes</h1>
+
+<div class="route-toolbar">
+    <button class="route-action-button" @onclick="ToggleCreateRouteForm">
+        @(showCreateRouteForm ? "Hide Add Route Form" : "Add Route")
+    </button>
+</div>
+
+@if (showCreateRouteForm)
+{
+    <div class="route-form-card">
+        <h3>Add Route</h3>
+        <EditForm Model="createRouteForm" OnValidSubmit="CreateRouteAsync">
+            <div class="route-form-grid">
+                <InputText class="form-control" @bind-Value="createRouteForm.RouteId" placeholder="Route ID (required)" />
+                <InputText class="form-control" @bind-Value="createRouteForm.Host" placeholder="Host (required, e.g. api.pefi.co.uk)" />
+                <InputText class="form-control" @bind-Value="createRouteForm.Path" placeholder="Path (optional, e.g. /api/{**catch-all})" />
+                <select class="form-control" @bind="createRouteForm.ClusterId">
+                    <option value="">-- Select a cluster (required) --</option>
+                    @if (config is not null)
+                    {
+                        @foreach (var cluster in config.Clusters)
+                        {
+                            <option value="@cluster.ClusterId">@cluster.ClusterId</option>
+                        }
+                    }
+                </select>
+            </div>
+            @if (config?.Clusters.Length == 0)
+            {
+                <div class="alert alert-warning mt-3">No clusters exist yet. <a href="/dashboard/clusters">Create a cluster</a> first.</div>
+            }
+            <button class="route-action-button route-submit-button" disabled="@submitting">
+                @(submitting ? "Adding..." : "Add Route")
+            </button>
+        </EditForm>
+
+        @if (createError is not null)
+        {
+            <div class="alert alert-danger mt-3">@createError</div>
+        }
+        @if (createSuccess is not null)
+        {
+            <div class="alert alert-success mt-3">@createSuccess</div>
+        }
+    </div>
+}
+
+@if (loading)
+{
+    <p><em>Loading configuration...</em></p>
+}
+else if (error is not null)
+{
+    <div class="alert alert-danger">Failed to load configuration: @error</div>
+}
+else if (config is not null)
+{
+    <div class="route-count">@config.Routes.Length routes active</div>
+
+    <div class="route-grid">
+        @foreach (var route in config.Routes)
+        {
+            var cluster = config.Clusters.FirstOrDefault(c => c.ClusterId == route.ClusterId);
+            <div class="route-card">
+                <div class="route-header">
+                    <span class="route-id">@route.RouteId</span>
+                </div>
+                <div class="route-detail">
+                    <span class="route-detail-label">Host</span>
+                    <span>@(route.Match?.Hosts is not null ? string.Join(", ", route.Match.Hosts) : "—")</span>
+                </div>
+                <div class="route-detail">
+                    <span class="route-detail-label">Cluster</span>
+                    <span class="badge">@(route.ClusterId ?? "no cluster")</span>
+                </div>
+            </div>
+        }
+    </div>
+
+    @if (!config.Routes.Any())
+    {
+        <p class="text-muted">No routes configured.</p>
+    }
+}
+
+@code {
+    private ProxyConfig? config;
+    private CreateRouteForm createRouteForm = new();
+    private bool showCreateRouteForm = false;
+    private bool loading = true;
+    private bool submitting;
+    private string? error;
+    private string? createError;
+    private string? createSuccess;
+
+    protected override async Task OnInitializedAsync()
+        => await LoadConfigAsync();
+
+    private void ToggleCreateRouteForm()
+        => showCreateRouteForm = !showCreateRouteForm;
+
+    private async Task LoadConfigAsync()
+    {
+        loading = true;
+        error = null;
+
+        try
+        {
+            config = await Http.GetFromJsonAsync<ProxyConfig>("/config");
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private async Task CreateRouteAsync()
+    {
+        createError = null;
+        createSuccess = null;
+        submitting = true;
+
+        try
+        {
+            var response = await Http.PostAsJsonAsync("/routes", new CreateRouteRequest(
+                createRouteForm.RouteId,
+                createRouteForm.ClusterId,
+                createRouteForm.Host,
+                createRouteForm.Path));
+
+            if (!response.IsSuccessStatusCode)
+            {
+                var errorResponse = await response.Content.ReadFromJsonAsync<ErrorResponse>();
+                createError = errorResponse?.error ?? $"Failed to create route (HTTP {(int)response.StatusCode}).";
+                return;
+            }
+
+            createSuccess = "Route added successfully.";
+            createRouteForm = new();
+            await LoadConfigAsync();
+        }
+        catch (Exception ex)
+        {
+            createError = ex.Message;
+        }
+        finally
+        {
+            submitting = false;
+        }
+    }
+
+    public record ProxyConfig(RouteEntry[] Routes, ClusterEntry[] Clusters);
+    public class CreateRouteForm
+    {
+        public string? RouteId { get; set; }
+        public string? ClusterId { get; set; }
+        public string? Host { get; set; }
+        public string? Path { get; set; }
+    }
+    public record CreateRouteRequest(string? RouteId, string? ClusterId, string? Host, string? Path);
+    public record ErrorResponse(string? error);
+    public record RouteEntry(string? RouteId, string? ClusterId, MatchEntry? Match);
+    public record MatchEntry(string[]? Hosts, string? Path);
+    public record ClusterEntry(string? ClusterId, Dictionary<string, DestinationEntry>? Destinations);
+    public record DestinationEntry(string? Address);
+}
