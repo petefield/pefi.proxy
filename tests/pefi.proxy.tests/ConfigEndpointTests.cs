@@ -23,6 +23,9 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
                 config.AddInMemoryCollection(new Dictionary<string, string?>
                 {
                     ["MongoDB:ConnectionString"] = "mongodb://localhost:27017",
+                    ["ReverseProxy:Routes:static-test:ClusterId"] = "static-test",
+                    ["ReverseProxy:Routes:static-test:Match:Hosts:0"] = "static-test.example.com",
+                    ["ReverseProxy:Clusters:static-test:Destinations:destination1:Address"] = "http://localhost:12345",
                 });
             });
 
@@ -63,14 +66,14 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
     }
 
     [Fact]
-    public async Task GetConfig_IncludesStaticRoutesFromAppSettings()
+    public async Task GetConfig_IncludesStaticRoutesFromConfiguration()
     {
         var client = _factory.CreateClient();
         var response = await client.GetAsync("/config");
         response.EnsureSuccessStatusCode();
         var body = await response.Content.ReadFromJsonAsync<ConfigResponse>();
         Assert.NotNull(body);
-        Assert.Contains(body.routes, r => r.routeId == "immich");
+        Assert.Contains(body.routes, r => r.routeId == "static-test");
     }
 
     [Fact]
@@ -153,11 +156,10 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
     public async Task CreateRoute_WithExistingRouteId_ReturnsConflict()
     {
         var client = _factory.CreateClient();
-        // "immich" route exists in appsettings.json; its cluster also exists there
         var response = await client.PostAsJsonAsync("/routes", new
         {
-            routeId = "immich",
-            clusterId = "immich",
+            routeId = "static-test",
+            clusterId = "static-test",
             host = "duplicate.pefi.co.uk"
         });
         Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
