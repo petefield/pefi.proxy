@@ -10,6 +10,9 @@ WORKDIR /src
 
 # Copy project files for restore
 COPY ["src/pefi.proxy.csproj", "src/"]
+COPY ["src/PeFi.Proxy.Domain/PeFi.Proxy.Domain.csproj", "src/PeFi.Proxy.Domain/"]
+COPY ["src/PeFi.Proxy.Application/PeFi.Proxy.Application.csproj", "src/PeFi.Proxy.Application/"]
+COPY ["src/PeFi.Proxy.Infrastructure/PeFi.Proxy.Infrastructure.csproj", "src/PeFi.Proxy.Infrastructure/"]
 COPY ["Dashboard/Dashboard.csproj", "Dashboard/"]
 
 RUN --mount=type=secret,id=github_token,env=GITHUB_TOKEN dotnet nuget add source --username petefield --password $GITHUB_TOKEN --store-password-in-clear-text --name petefield "https://nuget.pkg.github.com/petefield/index.json"

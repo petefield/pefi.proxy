@@ -1,4 +1,6 @@
 ﻿using pefi.persistence;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using PeFi.Proxy.Models;
 using Yarp.ReverseProxy.Configuration;
 

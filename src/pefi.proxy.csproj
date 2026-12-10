@@ -10,7 +10,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="pefi.persistence" Version="0.0.3" />
     <PackageReference Include="Yarp.ReverseProxy" Version="2.3.0" />
     <PackageReference Include="Swashbuckle.AspNetCore" Version="10.3.1" />
     <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.Server" Version="10.0.14" />
@@ -22,8 +21,6 @@
     <PackageReference Include="OpenTelemetry.Instrumentation.Http" Version="1.11.0" />
     <PackageReference Include="OpenTelemetry.Api" Version="1.15.3" />
     <PackageReference Include="Microsoft.OpenApi" Version="2.12.2" />
-    <PackageReference Include="SharpCompress" Version="0.48.0" />
-    <PackageReference Include="Snappier" Version="1.3.1" />
     <PackageReference Include="Serilog.AspNetCore" Version="9.0.0" />
     <PackageReference Include="Serilog.Formatting.Compact" Version="3.0.0" />
     <PackageReference Include="Serilog.Enrichers.Span" Version="3.1.0" />
@@ -31,6 +28,15 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Dashboard\Dashboard.csproj" />
+    <ProjectReference Include="PeFi.Proxy.Application\PeFi.Proxy.Application.csproj" />
+    <ProjectReference Include="PeFi.Proxy.Domain\PeFi.Proxy.Domain.csproj" />
+    <ProjectReference Include="PeFi.Proxy.Infrastructure\PeFi.Proxy.Infrastructure.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Remove="PeFi.Proxy.Application\**\*.cs" />
+    <Compile Remove="PeFi.Proxy.Domain\**\*.cs" />
+    <Compile Remove="PeFi.Proxy.Infrastructure\**\*.cs" />
   </ItemGroup>
 
 </Project>

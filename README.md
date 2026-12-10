@@ -15,27 +15,23 @@ A dynamic reverse proxy built with [.NET 9](https://dotnet.microsoft.com/) and [
 ## Architecture
 
 ```
-Incoming Request
-       |  (Host: <service-name>.pefi.co.uk)
-       v
-YARP Reverse Proxy
-       |
-       +-- Static Routes  (env vars / appsettings.json)
-       +-- Dynamic Routes (in-memory, updated at runtime)
-                |
-       ProxyConfigUpdater (background service)
-                |
-       RabbitMQ (events.service.#)
-                |
-       Service Manager API  --> Destination Services
-                                (http://host.docker.internal:<port>)
+                     pefi.proxy (API / composition root)
+                    /                            \
+          Application                    Infrastructure
+               |                          /           \
+             Domain                Persistence        YARP
 ```
 
-**Request flow:**
-1. An HTTP request arrives with a `Host` header such as `payment-api.pefi.co.uk`.
-2. YARP matches the request against the merged set of static and dynamic routes.
-3. The request is forwarded to the corresponding Docker-hosted service.
-4. In the background, `ProxyConfigUpdater` subscribes to RabbitMQ messages. When a service is created or removed, it fetches the current list from the Service Manager API and updates the in-memory YARP configuration with zero downtime.
+The projects are separated by responsibility and compile-time dependencies:
+
+| Project | Responsibility |
+|---|---|
+| `src/pefi.proxy.csproj` | ASP.NET Core host, middleware, authentication setup, and endpoint composition. Each HTTP endpoint mapping lives in its own file under `src/Api/Endpoints`. |
+| `PeFi.Proxy.Application` | Proxy management use cases and repository/runtime-configuration interfaces. Depends only on Domain. |
+| `PeFi.Proxy.Domain` | Route and cluster domain entities, with no framework or persistence dependencies. |
+| `PeFi.Proxy.Infrastructure` | Adapters for `pefi.persistence`, YARP configuration and validation, startup configuration loading, and TLS certificates. Implements Application interfaces. |
+
+Dependencies point inward: Infrastructure and Application depend on Domain, while the API composes the implementations and delegates endpoint work to Application use cases. Endpoint files handle HTTP-specific concerns such as authorization and status-code mapping; `ProxyManagementService` owns management workflows.
 
 ## Prerequisites
 
