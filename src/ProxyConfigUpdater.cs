@@ -6,12 +6,21 @@ namespace PeFi.Proxy;
 
 public class ProxyConfig(ILogger<ProxyConfig> logger,
     InMemoryConfigProvider configProvider,
-    IDataStore dataStore) : BackgroundService
+    IDataStore dataStore,
+    SemaphoreSlim configLock) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         logger.LogInformation("Loading persisted routes and clusters from database.");
-        await UpdateConfig();
+        await configLock.WaitAsync(stoppingToken);
+        try
+        {
+            await UpdateConfig();
+        }
+        finally
+        {
+            configLock.Release();
+        }
     }
 
     private async Task UpdateConfig()

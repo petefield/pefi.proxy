@@ -33,7 +33,7 @@ public class ProxyConfigUpdaterTests
     public async Task ExecuteAsync_WithNoPersistedData_UpdatesConfigWithEmptyCollections()
     {
         var configProvider = CreateConfigProvider();
-        var updater = new ProxyConfig(NullLogger<ProxyConfig>.Instance, configProvider, EmptyDataStore());
+        var updater = new ProxyConfig(NullLogger<ProxyConfig>.Instance, configProvider, EmptyDataStore(), new SemaphoreSlim(1, 1));
 
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
         await updater.StartAsync(cts.Token);
@@ -66,7 +66,7 @@ public class ProxyConfigUpdaterTests
             ]));
 
         var configProvider = CreateConfigProvider();
-        var updater = new ProxyConfig(NullLogger<ProxyConfig>.Instance, configProvider, dataStore);
+        var updater = new ProxyConfig(NullLogger<ProxyConfig>.Instance, configProvider, dataStore, new SemaphoreSlim(1, 1));
 
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
         await updater.StartAsync(cts.Token);
@@ -98,7 +98,7 @@ public class ProxyConfigUpdaterTests
             ]));
 
         var configProvider = CreateConfigProvider();
-        var updater = new ProxyConfig(NullLogger<ProxyConfig>.Instance, configProvider, dataStore);
+        var updater = new ProxyConfig(NullLogger<ProxyConfig>.Instance, configProvider, dataStore, new SemaphoreSlim(1, 1));
 
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
         await updater.StartAsync(cts.Token);
@@ -115,7 +115,7 @@ public class ProxyConfigUpdaterTests
     {
         var dataStore = EmptyDataStore();
         var configProvider = CreateConfigProvider();
-        var updater = new ProxyConfig(NullLogger<ProxyConfig>.Instance, configProvider, dataStore);
+        var updater = new ProxyConfig(NullLogger<ProxyConfig>.Instance, configProvider, dataStore, new SemaphoreSlim(1, 1));
 
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
         await updater.StartAsync(cts.Token);

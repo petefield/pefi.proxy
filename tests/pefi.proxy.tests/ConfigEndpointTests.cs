@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Linq.Expressions;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -13,6 +14,8 @@ namespace PeFi.Proxy.Tests;
 public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
 {
     private readonly WebApplicationFactory<Program> _factory;
+    private readonly List<PersistedRoute> _routes = [];
+    private readonly List<PersistedCluster> _clusters = [];
 
     public ConfigEndpointTests(WebApplicationFactory<Program> factory)
     {
@@ -32,14 +35,32 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
             builder.ConfigureServices(services =>
             {
                 var dataStore = Substitute.For<IDataStore>();
+                var routes = _routes;
+                var clusters = _clusters;
                 dataStore.Get<PersistedRoute>(Arg.Any<string>(), Arg.Any<string>())
-                    .Returns(Task.FromResult(Enumerable.Empty<PersistedRoute>()));
+                    .Returns(_ => Task.FromResult<IEnumerable<PersistedRoute>>(routes.ToArray()));
                 dataStore.Get<PersistedCluster>(Arg.Any<string>(), Arg.Any<string>())
-                    .Returns(Task.FromResult(Enumerable.Empty<PersistedCluster>()));
+                    .Returns(_ => Task.FromResult<IEnumerable<PersistedCluster>>(clusters.ToArray()));
                 dataStore.Add<PersistedRoute>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<PersistedRoute>())
-                    .Returns(Task.FromResult(new PersistedRoute()));
+                    .Returns(call => { var item = call.ArgAt<PersistedRoute>(2); routes.Add(item); return Task.FromResult(item); });
                 dataStore.Add<PersistedCluster>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<PersistedCluster>())
-                    .Returns(Task.FromResult(new PersistedCluster()));
+                    .Returns(call => { var item = call.ArgAt<PersistedCluster>(2); clusters.Add(item); return Task.FromResult(item); });
+                dataStore.Update<PersistedRoute>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<Expression<Func<PersistedRoute, bool>>>(), Arg.Any<PersistedRoute>())
+                    .Returns(call =>
+                    {
+                        var index = routes.FindIndex(r => call.ArgAt<Expression<Func<PersistedRoute, bool>>>(2).Compile()(r));
+                        if (index < 0) return Task.FromResult<PersistedRoute?>(null);
+                        routes[index] = call.ArgAt<PersistedRoute>(3);
+                        return Task.FromResult<PersistedRoute?>(routes[index]);
+                    });
+                dataStore.Update<PersistedCluster>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<Expression<Func<PersistedCluster, bool>>>(), Arg.Any<PersistedCluster>())
+                    .Returns(call =>
+                    {
+                        var index = clusters.FindIndex(c => call.ArgAt<Expression<Func<PersistedCluster, bool>>>(2).Compile()(c));
+                        if (index < 0) return Task.FromResult<PersistedCluster?>(null);
+                        clusters[index] = call.ArgAt<PersistedCluster>(3);
+                        return Task.FromResult<PersistedCluster?>(clusters[index]);
+                    });
                 services.AddSingleton(dataStore);
             });
         });
@@ -177,8 +198,78 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
+    [Fact]
+    public async Task UpdateRoute_AndCluster_ChangesActiveAndPersistedConfiguration()
+    {
+        var client = _factory.CreateClient();
+        (await client.PostAsJsonAsync("/clusters", new { clusterId = "edit-cluster", destinations = new Dictionary<string, string> { ["old"] = "http://localhost:1111" } })).EnsureSuccessStatusCode();
+        (await client.PostAsJsonAsync("/routes", new { routeId = "edit-route", clusterId = "edit-cluster", host = "old.example.com" })).EnsureSuccessStatusCode();
+
+        var clusterResponse = await client.PutAsJsonAsync("/clusters/edit-cluster", new { destinations = new Dictionary<string, string> { ["new"] = "http://localhost:2222" } });
+        var routeResponse = await client.PutAsJsonAsync("/routes/edit-route", new { clusterId = "static-test", host = "new.example.com", path = "/api/{**catch-all}" });
+        Assert.Equal(HttpStatusCode.OK, clusterResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, routeResponse.StatusCode);
+
+        var config = await client.GetFromJsonAsync<ConfigResponse>("/config");
+        var route = Assert.Single(config!.routes, r => r.routeId == "edit-route");
+        Assert.Equal("static-test", route.clusterId);
+        Assert.Equal("new.example.com", Assert.Single(route.match!.hosts!));
+        Assert.Equal("/api/{**catch-all}", route.match.path);
+        var cluster = Assert.Single(config.clusters, c => c.clusterId == "edit-cluster");
+        Assert.Equal("http://localhost:2222", cluster.destinations!["new"].address);
+
+        using var restartedFactory = _factory.WithWebHostBuilder(_ => { });
+        var restartedClient = restartedFactory.CreateClient();
+        var reloaded = await restartedClient.GetFromJsonAsync<ConfigResponse>("/config");
+        var reloadedRoute = Assert.Single(reloaded!.routes, r => r.routeId == "edit-route");
+        Assert.Equal("new.example.com", Assert.Single(reloadedRoute.match!.hosts!));
+        Assert.Equal("static-test", reloadedRoute.clusterId);
+        var reloadedCluster = Assert.Single(reloaded.clusters, c => c.clusterId == "edit-cluster");
+        Assert.Equal("http://localhost:2222", reloadedCluster.destinations!["new"].address);
+    }
+
+    [Fact]
+    public async Task Update_RejectsStaticMissingAndInvalidEntries()
+    {
+        var client = _factory.CreateClient();
+        var route = new { clusterId = "static-test", host = "example.com", path = (string?)null };
+        var cluster = new { destinations = new Dictionary<string, string> { ["one"] = "http://localhost:1234" } };
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync("/routes/static-test", route)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync("/clusters/static-test", cluster)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.PutAsJsonAsync("/routes/missing", route)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.PutAsJsonAsync("/clusters/missing", cluster)).StatusCode);
+
+        (await client.PostAsJsonAsync("/clusters", new { clusterId = "valid", destinations = new Dictionary<string, string> { ["one"] = "http://localhost:1234" } })).EnsureSuccessStatusCode();
+        (await client.PostAsJsonAsync("/routes", new { routeId = "valid", clusterId = "valid", host = "valid.example.com" })).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await client.PutAsJsonAsync("/routes/valid", new { clusterId = "missing", host = "valid.example.com" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync("/routes/valid", new { clusterId = "valid", host = "invalid host!" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync("/routes/valid", new { clusterId = "valid", host = "valid.example.com", path = "/invalid/{" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync("/clusters/valid", new { destinations = new Dictionary<string, string> { ["one"] = "not-a-url" } })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync("/clusters/valid", new { destinations = new Dictionary<string, string> { ["one"] = "http://localhost:1", [" ONE "] = "http://localhost:2" } })).StatusCode);
+        var config = await client.GetFromJsonAsync<ConfigResponse>("/config");
+        Assert.Equal("valid.example.com", Assert.Single(Assert.Single(config!.routes, r => r.routeId == "valid").match!.hosts!));
+        Assert.Equal("http://localhost:1234", Assert.Single(config.clusters, c => c.clusterId == "valid").destinations!["one"].address);
+    }
+
+    [Fact]
+    public async Task Update_WhenPersistedRecordDisappears_DoesNotChangeActiveConfiguration()
+    {
+        var client = _factory.CreateClient();
+        (await client.PostAsJsonAsync("/clusters", new { clusterId = "vanished", destinations = new Dictionary<string, string> { ["one"] = "http://localhost:1234" } })).EnsureSuccessStatusCode();
+        var dataStore = _factory.Services.GetRequiredService<IDataStore>();
+        dataStore.Update<PersistedCluster>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<Expression<Func<PersistedCluster, bool>>>(), Arg.Any<PersistedCluster>())
+            .Returns(Task.FromResult<PersistedCluster?>(null));
+
+        var response = await client.PutAsJsonAsync("/clusters/vanished", new { destinations = new Dictionary<string, string> { ["new"] = "http://localhost:5678" } });
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        var config = await client.GetFromJsonAsync<ConfigResponse>("/config");
+        Assert.Equal("http://localhost:1234", Assert.Single(config!.clusters, c => c.clusterId == "vanished").destinations!["one"].address);
+    }
+
     // Simple response models for deserialization
     private record ConfigResponse(RouteEntry[] routes, ClusterEntry[] clusters);
-    private record RouteEntry(string routeId, string clusterId);
-    private record ClusterEntry(string clusterId);
+    private record RouteEntry(string routeId, string clusterId, MatchEntry? match);
+    private record MatchEntry(string[]? hosts, string? path);
+    private record ClusterEntry(string clusterId, Dictionary<string, DestinationEntry>? destinations);
+    private record DestinationEntry(string? address);
 }

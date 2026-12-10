@@ -51,6 +51,41 @@
     </div>
 }
 
+@if (editRouteForm is not null)
+{
+    <div class="route-form-card">
+        <h3>Edit Route: @editRouteForm.RouteId</h3>
+        <EditForm Model="editRouteForm" OnValidSubmit="UpdateRouteAsync">
+            <div class="route-form-grid">
+                <label>Host <InputText class="form-control" @bind-Value="editRouteForm.Host" /></label>
+                <label>Path <InputText class="form-control" @bind-Value="editRouteForm.Path" /></label>
+                <label>Cluster
+                    <select class="form-control" @bind="editRouteForm.ClusterId">
+                        <option value="">-- Select a cluster --</option>
+                        @if (config is not null)
+                        {
+                            @foreach (var cluster in config.Clusters)
+                            {
+                                <option value="@cluster.ClusterId">@cluster.ClusterId</option>
+                            }
+                        }
+                    </select>
+                </label>
+            </div>
+            <button class="route-action-button route-submit-button" disabled="@submitting">@(submitting ? "Saving..." : "Save")</button>
+            <button type="button" class="route-action-button route-submit-button" disabled="@submitting" @onclick="CancelEdit">Cancel</button>
+        </EditForm>
+        @if (editError is not null)
+        {
+            <div class="alert alert-danger mt-3">@editError</div>
+        }
+    </div>
+}
+@if (editSuccess is not null)
+{
+    <div class="alert alert-success mt-3">@editSuccess</div>
+}
+
 @if (loading)
 {
     <p><em>Loading configuration...</em></p>
@@ -66,10 +101,19 @@ else if (config is not null)
     <div class="route-grid">
         @foreach (var route in config.Routes)
         {
-            var cluster = config.Clusters.FirstOrDefault(c => c.ClusterId == route.ClusterId);
+            var persisted = config.ReadOnlyRouteIds.Contains(route.RouteId, StringComparer.OrdinalIgnoreCase)
+                ? null : persistedRoutes?.FirstOrDefault(r => string.Equals(r.RouteId, route.RouteId, StringComparison.OrdinalIgnoreCase));
             <div class="route-card">
                 <div class="route-header">
                     <span class="route-id">@route.RouteId</span>
+                    @if (persisted is not null)
+                    {
+                        <button class="route-action-button route-action-button-sm" disabled="@submitting" @onclick="() => BeginEdit(persisted)">Edit</button>
+                    }
+                    else
+                    {
+                        <span class="badge">Read-only configuration</span>
+                    }
                 </div>
                 <div class="route-detail">
                     <span class="route-detail-label">Host</span>
@@ -78,6 +122,10 @@ else if (config is not null)
                 <div class="route-detail">
                     <span class="route-detail-label">Cluster</span>
                     <span class="badge">@(route.ClusterId ?? "no cluster")</span>
+                </div>
+                <div class="route-detail">
+                    <span class="route-detail-label">Path</span>
+                    <span>@(route.Match?.Path ?? "—")</span>
                 </div>
             </div>
         }
@@ -91,13 +139,17 @@ else if (config is not null)
 
 @code {
     private ProxyConfig? config;
+    private PersistedRouteEntry[]? persistedRoutes;
     private CreateRouteForm createRouteForm = new();
+    private CreateRouteForm? editRouteForm;
     private bool showCreateRouteForm = false;
     private bool loading = true;
     private bool submitting;
     private string? error;
     private string? createError;
     private string? createSuccess;
+    private string? editError;
+    private string? editSuccess;
 
     protected override async Task OnInitializedAsync()
         => await LoadConfigAsync();
@@ -113,6 +165,7 @@ else if (config is not null)
         try
         {
             config = await Http.GetFromJsonAsync<ProxyConfig>("/config");
+            persistedRoutes = await Http.GetFromJsonAsync<PersistedRouteEntry[]>("/routes");
         }
         catch (Exception ex)
         {
@@ -121,6 +174,48 @@ else if (config is not null)
         finally
         {
             loading = false;
+        }
+    }
+
+    private void BeginEdit(PersistedRouteEntry route)
+    {
+        editError = null;
+        editSuccess = null;
+        editRouteForm = new CreateRouteForm { RouteId = route.RouteId, ClusterId = route.ClusterId, Host = route.Host, Path = route.Path };
+    }
+
+    private void CancelEdit()
+    {
+        editRouteForm = null;
+        editError = null;
+    }
+
+    private async Task UpdateRouteAsync()
+    {
+        if (editRouteForm?.RouteId is null) return;
+        submitting = true;
+        editError = null;
+        try
+        {
+            var response = await Http.PutAsJsonAsync($"/routes/{Uri.EscapeDataString(editRouteForm.RouteId)}",
+                new UpdateRouteRequest(editRouteForm.ClusterId, editRouteForm.Host, editRouteForm.Path));
+            if (!response.IsSuccessStatusCode)
+            {
+                var errorResponse = await response.Content.ReadFromJsonAsync<ErrorResponse>();
+                editError = errorResponse?.error ?? $"Failed to update route (HTTP {(int)response.StatusCode}).";
+                return;
+            }
+            editRouteForm = null;
+            editSuccess = "Route updated successfully.";
+            await LoadConfigAsync();
+        }
+        catch (Exception ex)
+        {
+            editError = ex.Message;
+        }
+        finally
+        {
+            submitting = false;
         }
     }
 
@@ -159,7 +254,7 @@ else if (config is not null)
         }
     }
 
-    public record ProxyConfig(RouteEntry[] Routes, ClusterEntry[] Clusters);
+    public record ProxyConfig(RouteEntry[] Routes, ClusterEntry[] Clusters, string[] ReadOnlyRouteIds);
     public class CreateRouteForm
     {
         public string? RouteId { get; set; }
@@ -168,6 +263,8 @@ else if (config is not null)
         public string? Path { get; set; }
     }
     public record CreateRouteRequest(string? RouteId, string? ClusterId, string? Host, string? Path);
+    public record UpdateRouteRequest(string? ClusterId, string? Host, string? Path);
+    public record PersistedRouteEntry(string? RouteId, string? ClusterId, string? Host, string? Path);
     public record ErrorResponse(string? error);
     public record RouteEntry(string? RouteId, string? ClusterId, MatchEntry? Match);
     public record MatchEntry(string[]? Hosts, string? Path);

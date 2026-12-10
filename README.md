@@ -8,7 +8,7 @@ A dynamic reverse proxy built with [.NET 9](https://dotnet.microsoft.com/) and [
 - **Real-time configuration** -- Listens to RabbitMQ events (`events.service.#`) and refreshes in-memory YARP configuration without downtime.
 - **Static routes** -- Routes can be defined via environment variables or `appsettings.json` for services that are always present.
 - **Dashboard** -- Embedded Blazor WebAssembly UI at `/dashboard` for viewing active routes and cluster mappings.
-- **Dashboard route creation** -- Add in-memory proxy routes directly from the dashboard routes page.
+- **Dashboard management** -- Create and edit database-backed routes and clusters from the dashboard.
 - **Docker-ready** -- Multi-stage Dockerfile included with secure secret handling for private NuGet feeds.
 - **OpenAPI/Swagger** -- Built-in Swagger UI for exploring the proxy's own endpoints.
 
@@ -91,6 +91,7 @@ When using `Tls:Directory`, hostnames are inferred from each certificate (DNS na
 ### Static Routes
 
 Static routes can be configured via environment variables (recommended for Docker) or in `appsettings.json`.
+Configuration-defined routes and clusters are shown as read-only in the dashboard. Database-backed entries can be edited without changing their IDs; changes are saved and applied to the proxy.
 
 **Via environment variables (`.env` file):**
 
@@ -189,7 +190,10 @@ docker run -p 5053:8080 \
 | `/dashboard` | GET | Blazor WASM dashboard for viewing routes |
 | `/dashboard/routes` | GET | Dashboard routes page |
 | `/config` | GET | Returns the current merged proxy configuration (routes + clusters) |
-| `/routes` | POST | Adds an in-memory proxy route + cluster (used by dashboard UI) |
+| `/routes` | GET, POST | Lists persisted routes or creates a route |
+| `/routes/{routeId}` | PUT | Updates a persisted route's host, path and cluster |
+| `/clusters` | GET, POST | Lists persisted clusters or creates a cluster |
+| `/clusters/{clusterId}` | PUT | Replaces a persisted cluster's destinations |
 | `/swagger` | GET | Swagger UI for exploring available endpoints |
 
 ## Testing

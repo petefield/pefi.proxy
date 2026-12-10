@@ -1,0 +1,24 @@
+@baseUrl = http://localhost:5053
+
+### List persisted routes
+GET {{baseUrl}}/routes
+
+### Update a persisted route
+PUT {{baseUrl}}/routes/example-route
+Content-Type: application/json
+
+{
+  "clusterId": "example-cluster",
+  "host": "example.example.com",
+  "path": "/{**catch-all}"
+}
+
+### Update a persisted cluster
+PUT {{baseUrl}}/clusters/example-cluster
+Content-Type: application/json
+
+{
+  "destinations": {
+    "destination1": "http://host.docker.internal:2283"
+  }
+}

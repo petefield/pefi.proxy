@@ -53,6 +53,40 @@
     </div>
 }
 
+@if (editClusterForm is not null)
+{
+    <div class="route-form-card">
+        <h3>Edit Cluster: @editClusterForm.ClusterId</h3>
+        <EditForm Model="editClusterForm" OnValidSubmit="UpdateClusterAsync">
+            <div class="cluster-destinations-header">
+                <h4>Destinations</h4>
+                <button type="button" class="route-action-button route-action-button-sm" @onclick="AddEditDestination">+ Add Destination</button>
+            </div>
+            @foreach (var dest in editClusterForm.Destinations)
+            {
+                <div class="cluster-destination-row" @key="dest">
+                    <InputText class="form-control" @bind-Value="dest.Key" placeholder="Name" aria-label="Destination name" />
+                    <InputText class="form-control" @bind-Value="dest.Address" placeholder="Address" aria-label="Destination address" />
+                    @if (editClusterForm.Destinations.Count > 1)
+                    {
+                        <button type="button" class="route-action-button route-action-button-danger" @onclick="() => RemoveEditDestination(dest)">Remove</button>
+                    }
+                </div>
+            }
+            <button class="route-action-button route-submit-button" disabled="@submitting">@(submitting ? "Saving..." : "Save")</button>
+            <button type="button" class="route-action-button route-submit-button" disabled="@submitting" @onclick="CancelEdit">Cancel</button>
+        </EditForm>
+        @if (editError is not null)
+        {
+            <div class="alert alert-danger mt-3">@editError</div>
+        }
+    </div>
+}
+@if (editSuccess is not null)
+{
+    <div class="alert alert-success mt-3">@editSuccess</div>
+}
+
 @if (loading)
 {
     <p><em>Loading clusters...</em></p>
@@ -68,10 +102,20 @@ else if (clusters is not null)
     <div class="route-grid">
         @foreach (var cluster in clusters)
         {
+            var persisted = readOnlyClusterIds.Contains(cluster.ClusterId, StringComparer.OrdinalIgnoreCase)
+                ? null : persistedClusters?.FirstOrDefault(c => string.Equals(c.ClusterId, cluster.ClusterId, StringComparison.OrdinalIgnoreCase));
             <div class="route-card">
                 <div class="route-header">
                     <span class="route-id">@cluster.ClusterId</span>
                     <span class="badge badge-purple">@(cluster.Destinations?.Count ?? 0) destination@(cluster.Destinations?.Count == 1 ? "" : "s")</span>
+                    @if (persisted is not null)
+                    {
+                        <button class="route-action-button route-action-button-sm" disabled="@submitting" @onclick="() => BeginEdit(persisted)">Edit</button>
+                    }
+                    else
+                    {
+                        <span class="badge">Read-only configuration</span>
+                    }
                 </div>
                 @if (cluster.Destinations is not null && cluster.Destinations.Count > 0)
                 {
@@ -80,7 +124,7 @@ else if (clusters is not null)
                         {
                             <div class="destination">
                                 <span class="dest-key">@dest.Key</span>
-                                <span class="dest-address">@dest.Value</span>
+                                <span class="dest-address">@dest.Value.Address</span>
                             </div>
                         }
                     </div>
@@ -96,14 +140,19 @@ else if (clusters is not null)
 }
 
 @code {
-    private PersistedClusterEntry[]? clusters;
+    private ClusterEntry[]? clusters;
+    private PersistedClusterEntry[]? persistedClusters;
+    private string[] readOnlyClusterIds = [];
     private CreateClusterForm createClusterForm = new();
+    private CreateClusterForm? editClusterForm;
     private bool showCreateClusterForm = false;
     private bool loading = true;
     private bool submitting;
     private string? error;
     private string? createError;
     private string? createSuccess;
+    private string? editError;
+    private string? editSuccess;
 
     protected override async Task OnInitializedAsync()
         => await LoadClustersAsync();
@@ -123,7 +172,10 @@ else if (clusters is not null)
         error = null;
         try
         {
-            clusters = await Http.GetFromJsonAsync<PersistedClusterEntry[]>("/clusters");
+            var config = await Http.GetFromJsonAsync<ProxyConfig>("/config");
+            clusters = config?.Clusters;
+            readOnlyClusterIds = config?.ReadOnlyClusterIds ?? [];
+            persistedClusters = await Http.GetFromJsonAsync<PersistedClusterEntry[]>("/clusters");
         }
         catch (Exception ex)
         {
@@ -132,6 +184,70 @@ else if (clusters is not null)
         finally
         {
             loading = false;
+        }
+    }
+
+    private void BeginEdit(PersistedClusterEntry cluster)
+    {
+        editError = null;
+        editSuccess = null;
+        editClusterForm = new CreateClusterForm
+        {
+            ClusterId = cluster.ClusterId,
+            Destinations = cluster.Destinations?.Select(d => new DestinationRow { Key = d.Key, Address = d.Value }).ToList() ?? []
+        };
+        if (editClusterForm.Destinations.Count == 0)
+            editClusterForm.Destinations.Add(new DestinationRow());
+    }
+
+    private void AddEditDestination() => editClusterForm?.Destinations.Add(new DestinationRow());
+    private void RemoveEditDestination(DestinationRow dest) => editClusterForm?.Destinations.Remove(dest);
+    private void CancelEdit()
+    {
+        editClusterForm = null;
+        editError = null;
+    }
+
+    private async Task UpdateClusterAsync()
+    {
+        if (editClusterForm?.ClusterId is null) return;
+        editError = null;
+        submitting = true;
+        try
+        {
+            var destinations = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var dest in editClusterForm.Destinations)
+            {
+                if (string.IsNullOrWhiteSpace(dest.Key) || string.IsNullOrWhiteSpace(dest.Address))
+                {
+                    editError = "Every destination needs a name and address.";
+                    return;
+                }
+                if (!destinations.TryAdd(dest.Key.Trim(), dest.Address))
+                {
+                    editError = $"Duplicate destination name '{dest.Key.Trim()}'.";
+                    return;
+                }
+            }
+            var response = await Http.PutAsJsonAsync($"/clusters/{Uri.EscapeDataString(editClusterForm.ClusterId)}",
+                new UpdateClusterRequest(destinations));
+            if (!response.IsSuccessStatusCode)
+            {
+                var errorResponse = await response.Content.ReadFromJsonAsync<ErrorResponse>();
+                editError = errorResponse?.error ?? $"Failed to update cluster (HTTP {(int)response.StatusCode}).";
+                return;
+            }
+            editClusterForm = null;
+            editSuccess = "Cluster updated successfully.";
+            await LoadClustersAsync();
+        }
+        catch (Exception ex)
+        {
+            editError = ex.Message;
+        }
+        finally
+        {
+            submitting = false;
         }
     }
 
@@ -179,7 +295,11 @@ else if (clusters is not null)
     }
 
     public record PersistedClusterEntry(string? ClusterId, Dictionary<string, string>? Destinations);
+    public record ProxyConfig(ClusterEntry[] Clusters, string[] ReadOnlyClusterIds);
+    public record ClusterEntry(string? ClusterId, Dictionary<string, DestinationEntry>? Destinations);
+    public record DestinationEntry(string? Address);
     public record CreateClusterRequest(string? ClusterId, Dictionary<string, string>? Destinations);
+    public record UpdateClusterRequest(Dictionary<string, string>? Destinations);
     public record ErrorResponse(string? error);
 
     public class CreateClusterForm
