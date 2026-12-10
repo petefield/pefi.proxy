@@ -131,7 +131,16 @@
                 <div>
                     <span class="home-section-kicker">CONFIGURATION MAP</span>
                     <h2 id="topology-title">Request paths</h2>
-                    <p>See how each route connects to its cluster and upstreams.</p>
+                    <p>
+                        @if (config.Routes.Length > PreviewRouteLimit)
+                        {
+                            @:Showing the first @PreviewRouteLimit of @config.Routes.Length routes, grouped by cluster.
+                        }
+                        else
+                        {
+                            @:Routes connect to their shared cluster and upstreams.
+                        }
+                    </p>
                 </div>
                 <a class="home-section-link" href="routes">
                     All @config.Routes.Length routes <span aria-hidden="true">→</span>
@@ -151,37 +160,39 @@
             }
             else
             {
+                var previewRoutes = config.Routes.Take(PreviewRouteLimit).ToArray();
+                var clusterGroups = BuildClusterGroups(config.Clusters, previewRoutes);
+                var unmappedRoutes = FindUnmappedRoutes(config.Clusters, previewRoutes);
+
                 <div class="home-topology-list">
-                    @foreach (var route in config.Routes.Take(PreviewRouteLimit))
+                    @foreach (var group in clusterGroups)
                     {
-                        var cluster = FindCluster(route.ClusterId);
-                        <article class="home-topology-row">
-                            <a class="home-topology-node home-node-route" href="@RouteHref(route.RouteId)">
-                                <span class="home-node-kicker">ROUTE</span>
-                                <strong title="@route.RouteId">@route.RouteId</strong>
-                                <small title="@RouteSummary(route)">@RouteSummary(route)</small>
+                        var cluster = group.Cluster;
+                        <article class="home-cluster-map">
+                            <div class="home-routes-list" aria-label="@($"{group.Routes.Length} routes use this cluster")">
+                                <span class="home-node-kicker">ROUTES</span>
+                                @foreach (var route in group.Routes)
+                                {
+                                    <a class="home-route-branch" href="@RouteHref(route.RouteId)">
+                                        <span class="home-route-branch-dot" aria-hidden="true"></span>
+                                        <strong title="@route.RouteId">@route.RouteId</strong>
+                                        <small title="@RouteSummary(route)">@RouteSummary(route)</small>
+                                    </a>
+                                }
+                            </div>
+                            <span class="home-fan-in-connector" aria-hidden="true"><span></span></span>
+                            <a class="home-topology-node home-node-cluster" href="@ClusterHref(cluster.ClusterId)">
+                                <span class="home-node-kicker">@(group.Routes.Length > 1 ? "SHARED CLUSTER" : "CLUSTER")</span>
+                                <strong title="@cluster.ClusterId">@cluster.ClusterId</strong>
+                                <small>
+                                    @group.Routes.Length @(group.Routes.Length == 1 ? "route" : "routes")
+                                    / @(cluster.Destinations?.Count ?? 0) @(cluster.Destinations?.Count == 1 ? "destination" : "destinations")
+                                </small>
                             </a>
-                            <span class="home-flow-connector" aria-hidden="true"><span></span></span>
-                            @if (cluster is not null)
-                            {
-                                <a class="home-topology-node home-node-cluster" href="@ClusterHref(cluster.ClusterId)">
-                                    <span class="home-node-kicker">CLUSTER</span>
-                                    <strong title="@cluster.ClusterId">@cluster.ClusterId</strong>
-                                    <small>@(cluster.Destinations?.Count ?? 0) @(cluster.Destinations?.Count == 1 ? "destination" : "destinations")</small>
-                                </a>
-                            }
-                            else
-                            {
-                                <a class="home-topology-node home-node-cluster home-node-unmapped" href="clusters">
-                                    <span class="home-node-kicker">CLUSTER</span>
-                                    <strong>No cluster mapped</strong>
-                                    <small>Review this route's target</small>
-                                </a>
-                            }
                             <span class="home-flow-connector" aria-hidden="true"><span></span></span>
                             <div class="home-topology-node home-node-destinations">
                                 <span class="home-node-kicker">UPSTREAMS</span>
-                                @if (cluster?.Destinations is { Count: > 0 } destinations)
+                                @if (cluster.Destinations is { Count: > 0 } destinations)
                                 {
                                     <div class="home-destination-list">
                                         @foreach (var destination in destinations.Take(2))
@@ -206,14 +217,25 @@
                             </div>
                         </article>
                     }
+
+                    @if (unmappedRoutes.Length > 0)
+                    {
+                        <div class="home-unmapped-group">
+                            <span class="home-node-kicker">ROUTES WITHOUT A TARGET CLUSTER</span>
+                            @foreach (var route in unmappedRoutes)
+                            {
+                                <div class="home-unmapped-route">
+                                    <a href="@RouteHref(route.RouteId)">
+                                        <strong>@route.RouteId</strong>
+                                        <small>@RouteSummary(route)</small>
+                                    </a>
+                                    <span>No cluster mapped</span>
+                                </div>
+                            }
+                        </div>
+                    }
                 </div>
 
-                @if (config.Routes.Length > PreviewRouteLimit)
-                {
-                    <a class="home-view-more" href="routes">
-                        View all @config.Routes.Length routes <span aria-hidden="true">→</span>
-                    </a>
-                }
             }
         </section>
     }
@@ -300,9 +322,27 @@
         }
     }
 
-    private ClusterEntry? FindCluster(string? clusterId)
-        => config?.Clusters.FirstOrDefault(cluster =>
-            string.Equals(cluster.ClusterId, clusterId, StringComparison.OrdinalIgnoreCase));
+    private static ClusterRouteGroup[] BuildClusterGroups(ClusterEntry[] clusters, RouteEntry[] routes)
+        => clusters
+            .Where(cluster => !string.IsNullOrWhiteSpace(cluster.ClusterId))
+            .GroupBy(cluster => cluster.ClusterId, StringComparer.OrdinalIgnoreCase)
+            .Select(clusterGroup =>
+            {
+                var cluster = clusterGroup.First();
+                var matchingRoutes = routes
+                    .Where(route => string.Equals(route.ClusterId, cluster.ClusterId, StringComparison.OrdinalIgnoreCase))
+                    .ToArray();
+                return new ClusterRouteGroup(cluster, matchingRoutes);
+            })
+            .Where(group => group.Routes.Length > 0)
+            .ToArray();
+
+    private static RouteEntry[] FindUnmappedRoutes(ClusterEntry[] clusters, RouteEntry[] routes)
+        => routes
+            .Where(route => string.IsNullOrWhiteSpace(route.ClusterId)
+                || !clusters.Any(cluster => !string.IsNullOrWhiteSpace(cluster.ClusterId)
+                    && string.Equals(cluster.ClusterId, route.ClusterId, StringComparison.OrdinalIgnoreCase)))
+            .ToArray();
 
     private static string RouteSummary(RouteEntry route)
     {
@@ -330,6 +370,8 @@
     private sealed record MatchEntry(string[]? Hosts, string? Path);
 
     private sealed record ClusterEntry(string? ClusterId, Dictionary<string, DestinationEntry>? Destinations);
+
+    private sealed record ClusterRouteGroup(ClusterEntry Cluster, RouteEntry[] Routes);
 
     private sealed record DestinationEntry(string? Address);
 }
