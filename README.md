@@ -8,7 +8,7 @@ A dynamic reverse proxy built with [.NET 9](https://dotnet.microsoft.com/) and [
 - **Real-time configuration** -- Listens to RabbitMQ events (`events.service.#`) and refreshes in-memory YARP configuration without downtime.
 - **Static routes** -- Routes can be defined via environment variables or `appsettings.json` for services that are always present.
 - **Dashboard** -- Embedded Blazor WebAssembly UI at `/dashboard` for viewing active routes and cluster mappings.
-- **Dashboard management** -- Create and edit database-backed routes and clusters from the dashboard.
+- **Dashboard management** -- Browse individual route and cluster detail pages, and create or edit database-backed configuration.
 - **Docker-ready** -- Multi-stage Dockerfile included with secure secret handling for private NuGet feeds.
 - **OpenAPI/Swagger** -- Built-in Swagger UI for exploring the proxy's own endpoints.
 

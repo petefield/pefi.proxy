@@ -33,7 +33,7 @@
             </div>
             @if (config?.Clusters.Length == 0)
             {
-                <div class="alert alert-warning mt-3">No clusters exist yet. <a href="/dashboard/clusters">Create a cluster</a> first.</div>
+                <div class="alert alert-warning mt-3">No clusters exist yet. <a href="clusters">Create a cluster</a> first.</div>
             }
             <button class="route-action-button route-submit-button" disabled="@submitting">
                 @(submitting ? "Adding..." : "Add Route")
@@ -51,48 +51,13 @@
     </div>
 }
 
-@if (editRouteForm is not null)
-{
-    <div class="route-form-card">
-        <h3>Edit Route: @editRouteForm.RouteId</h3>
-        <EditForm Model="editRouteForm" OnValidSubmit="UpdateRouteAsync">
-            <div class="route-form-grid">
-                <label>Host <InputText class="form-control" @bind-Value="editRouteForm.Host" /></label>
-                <label>Path <InputText class="form-control" @bind-Value="editRouteForm.Path" /></label>
-                <label>Cluster
-                    <select class="form-control" @bind="editRouteForm.ClusterId">
-                        <option value="">-- Select a cluster --</option>
-                        @if (config is not null)
-                        {
-                            @foreach (var cluster in config.Clusters)
-                            {
-                                <option value="@cluster.ClusterId">@cluster.ClusterId</option>
-                            }
-                        }
-                    </select>
-                </label>
-            </div>
-            <button class="route-action-button route-submit-button" disabled="@submitting">@(submitting ? "Saving..." : "Save")</button>
-            <button type="button" class="route-action-button route-submit-button" disabled="@submitting" @onclick="CancelEdit">Cancel</button>
-        </EditForm>
-        @if (editError is not null)
-        {
-            <div class="alert alert-danger mt-3">@editError</div>
-        }
-    </div>
-}
-@if (editSuccess is not null)
-{
-    <div class="alert alert-success mt-3">@editSuccess</div>
-}
-
 @if (loading)
 {
-    <p><em>Loading configuration...</em></p>
+    <p><em>Loading routes...</em></p>
 }
 else if (error is not null)
 {
-    <div class="alert alert-danger">Failed to load configuration: @error</div>
+    <div class="alert alert-danger">Failed to load routes: @error</div>
 }
 else if (config is not null)
 {
@@ -101,18 +66,17 @@ else if (config is not null)
     <div class="route-grid">
         @foreach (var route in config.Routes)
         {
-            var persisted = config.ReadOnlyRouteIds.Contains(route.RouteId, StringComparer.OrdinalIgnoreCase)
-                ? null : persistedRoutes?.FirstOrDefault(r => string.Equals(r.RouteId, route.RouteId, StringComparison.OrdinalIgnoreCase));
-            <div class="route-card">
+            var isReadOnly = config.ReadOnlyRouteIds.Contains(route.RouteId, StringComparer.OrdinalIgnoreCase);
+            <a class="route-card route-card-link" href="@RouteHref(route.RouteId)">
                 <div class="route-header">
                     <span class="route-id">@route.RouteId</span>
-                    @if (persisted is not null)
+                    @if (isReadOnly)
                     {
-                        <button class="route-action-button route-action-button-sm" disabled="@submitting" @onclick="() => BeginEdit(persisted)">Edit</button>
+                        <span class="badge">Read-only configuration</span>
                     }
                     else
                     {
-                        <span class="badge">Read-only configuration</span>
+                        <span class="badge">View details</span>
                     }
                 </div>
                 <div class="route-detail">
@@ -127,11 +91,11 @@ else if (config is not null)
                     <span class="route-detail-label">Path</span>
                     <span>@(route.Match?.Path ?? "—")</span>
                 </div>
-            </div>
+            </a>
         }
     </div>
 
-    @if (!config.Routes.Any())
+    @if (config.Routes.Length == 0)
     {
         <p class="text-muted">No routes configured.</p>
     }
@@ -139,17 +103,13 @@ else if (config is not null)
 
 @code {
     private ProxyConfig? config;
-    private PersistedRouteEntry[]? persistedRoutes;
     private CreateRouteForm createRouteForm = new();
-    private CreateRouteForm? editRouteForm;
-    private bool showCreateRouteForm = false;
+    private bool showCreateRouteForm;
     private bool loading = true;
     private bool submitting;
     private string? error;
     private string? createError;
     private string? createSuccess;
-    private string? editError;
-    private string? editSuccess;
 
     protected override async Task OnInitializedAsync()
         => await LoadConfigAsync();
@@ -157,15 +117,16 @@ else if (config is not null)
     private void ToggleCreateRouteForm()
         => showCreateRouteForm = !showCreateRouteForm;
 
+    private static string RouteHref(string? routeId)
+        => $"routes/{Uri.EscapeDataString(routeId ?? "")}";
+
     private async Task LoadConfigAsync()
     {
         loading = true;
         error = null;
-
         try
         {
             config = await Http.GetFromJsonAsync<ProxyConfig>("/config");
-            persistedRoutes = await Http.GetFromJsonAsync<PersistedRouteEntry[]>("/routes");
         }
         catch (Exception ex)
         {
@@ -177,57 +138,14 @@ else if (config is not null)
         }
     }
 
-    private void BeginEdit(PersistedRouteEntry route)
-    {
-        editError = null;
-        editSuccess = null;
-        editRouteForm = new CreateRouteForm { RouteId = route.RouteId, ClusterId = route.ClusterId, Host = route.Host, Path = route.Path };
-    }
-
-    private void CancelEdit()
-    {
-        editRouteForm = null;
-        editError = null;
-    }
-
-    private async Task UpdateRouteAsync()
-    {
-        if (editRouteForm?.RouteId is null) return;
-        submitting = true;
-        editError = null;
-        try
-        {
-            var response = await Http.PutJsonWithAntiforgeryAsync($"/routes/{Uri.EscapeDataString(editRouteForm.RouteId)}",
-                new UpdateRouteRequest(editRouteForm.ClusterId, editRouteForm.Host, editRouteForm.Path));
-            if (!response.IsSuccessStatusCode)
-            {
-                var errorResponse = await response.Content.ReadFromJsonAsync<ErrorResponse>();
-                editError = errorResponse?.error ?? $"Failed to update route (HTTP {(int)response.StatusCode}).";
-                return;
-            }
-            editRouteForm = null;
-            editSuccess = "Route updated successfully.";
-            await LoadConfigAsync();
-        }
-        catch (Exception ex)
-        {
-            editError = ex.Message;
-        }
-        finally
-        {
-            submitting = false;
-        }
-    }
-
     private async Task CreateRouteAsync()
     {
         createError = null;
         createSuccess = null;
         submitting = true;
-
         try
         {
-            var response = await Http.PostJsonWithAntiforgeryAsync("/routes", new CreateRouteRequest(
+            using var response = await Http.PostJsonWithAntiforgeryAsync("/routes", new CreateRouteRequest(
                 createRouteForm.RouteId,
                 createRouteForm.ClusterId,
                 createRouteForm.Host,
@@ -263,8 +181,6 @@ else if (config is not null)
         public string? Path { get; set; }
     }
     public record CreateRouteRequest(string? RouteId, string? ClusterId, string? Host, string? Path);
-    public record UpdateRouteRequest(string? ClusterId, string? Host, string? Path);
-    public record PersistedRouteEntry(string? RouteId, string? ClusterId, string? Host, string? Path);
     public record ErrorResponse(string? error);
     public record RouteEntry(string? RouteId, string? ClusterId, MatchEntry? Match);
     public record MatchEntry(string[]? Hosts, string? Path);

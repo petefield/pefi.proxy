@@ -1,0 +1,221 @@
+@page "/routes/{RouteId}"
+@inject HttpClient Http
+
+<PageTitle>@(route?.RouteId ?? "Route") - PeFi Proxy</PageTitle>
+
+<p><a href="/dashboard/routes">← All routes</a></p>
+
+@if (loading)
+{
+    <p><em>Loading route...</em></p>
+}
+else if (error is not null)
+{
+    <div class="alert alert-danger">Failed to load route: @error</div>
+}
+else if (route is null)
+{
+    <div class="alert alert-warning">Route '@RouteId' was not found. <a href="/dashboard/routes">Return to routes</a>.</div>
+}
+else
+{
+    <div class="detail-page-header">
+        <div>
+            <h1>@route.RouteId</h1>
+            @if (isReadOnly)
+            {
+                <span class="badge">Read-only configuration</span>
+            }
+            else
+            {
+                <span class="badge badge-purple">Database route</span>
+            }
+        </div>
+        @if (persistedRoute is not null && !isEditing)
+        {
+            <button class="route-action-button" @onclick="BeginEdit">Edit route</button>
+        }
+    </div>
+
+    @if (isEditing && editForm is not null)
+    {
+        <div class="route-form-card">
+            <h2>Edit route</h2>
+            <EditForm Model="editForm" OnValidSubmit="SaveRouteAsync">
+                <div class="route-form-grid">
+                    <label>Host <InputText class="form-control" @bind-Value="editForm.Host" /></label>
+                    <label>Path <InputText class="form-control" @bind-Value="editForm.Path" /></label>
+                    <label>
+                        Cluster
+                        <select class="form-control" @bind="editForm.ClusterId">
+                            <option value="">-- Select a cluster --</option>
+                            @foreach (var cluster in config!.Clusters)
+                            {
+                                <option value="@cluster.ClusterId">@cluster.ClusterId</option>
+                            }
+                        </select>
+                    </label>
+                </div>
+                <button class="route-action-button route-submit-button" disabled="@submitting">
+                    @(submitting ? "Saving..." : "Save changes")
+                </button>
+                <button type="button" class="route-action-button route-submit-button" disabled="@submitting" @onclick="CancelEdit">Cancel</button>
+            </EditForm>
+            @if (editError is not null)
+            {
+                <div class="alert alert-danger mt-3">@editError</div>
+            }
+        </div>
+    }
+
+    @if (saveSuccess is not null)
+    {
+        <div class="alert alert-success mt-3">@saveSuccess</div>
+    }
+
+    <section class="route-form-card detail-card">
+        <h2>Route details</h2>
+        <div class="route-detail">
+            <span class="route-detail-label">Host</span>
+            <span>@(route.Match?.Hosts is not null ? string.Join(", ", route.Match.Hosts) : "—")</span>
+        </div>
+        <div class="route-detail">
+            <span class="route-detail-label">Path</span>
+            <span>@(route.Match?.Path ?? "—")</span>
+        </div>
+        <div class="route-detail">
+            <span class="route-detail-label">Cluster</span>
+            @if (string.IsNullOrWhiteSpace(route.ClusterId))
+            {
+                <span>—</span>
+            }
+            else
+            {
+                <a href="@ClusterHref(route.ClusterId)">@route.ClusterId</a>
+            }
+        </div>
+    </section>
+}
+
+@code {
+    [Parameter] public string? RouteId { get; set; }
+
+    private ProxyConfig? config;
+    private RouteEntry? route;
+    private PersistedRouteEntry? persistedRoute;
+    private RouteEditForm? editForm;
+    private bool isReadOnly;
+    private bool isEditing;
+    private bool loading = true;
+    private bool submitting;
+    private string? error;
+    private string? editError;
+    private string? saveSuccess;
+
+    protected override Task OnParametersSetAsync()
+        => LoadRouteAsync();
+
+    private async Task LoadRouteAsync()
+    {
+        loading = true;
+        error = null;
+        route = null;
+        persistedRoute = null;
+        isEditing = false;
+        try
+        {
+            config = await Http.GetFromJsonAsync<ProxyConfig>("/config");
+            var persistedRoutes = await Http.GetFromJsonAsync<PersistedRouteEntry[]>("/routes");
+            route = config?.Routes.FirstOrDefault(item =>
+                string.Equals(item.RouteId, RouteId, StringComparison.OrdinalIgnoreCase));
+            if (route is not null)
+            {
+                isReadOnly = config!.ReadOnlyRouteIds.Contains(route.RouteId, StringComparer.OrdinalIgnoreCase);
+                if (!isReadOnly)
+                    persistedRoute = persistedRoutes?.FirstOrDefault(item =>
+                        string.Equals(item.RouteId, RouteId, StringComparison.OrdinalIgnoreCase));
+            }
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private void BeginEdit()
+    {
+        if (persistedRoute is null)
+            return;
+
+        editError = null;
+        saveSuccess = null;
+        editForm = new RouteEditForm
+        {
+            ClusterId = persistedRoute.ClusterId,
+            Host = persistedRoute.Host,
+            Path = persistedRoute.Path
+        };
+        isEditing = true;
+    }
+
+    private void CancelEdit()
+    {
+        isEditing = false;
+        editError = null;
+    }
+
+    private async Task SaveRouteAsync()
+    {
+        if (RouteId is null || editForm is null)
+            return;
+
+        submitting = true;
+        editError = null;
+        try
+        {
+            using var response = await Http.PutJsonWithAntiforgeryAsync(
+                $"/routes/{Uri.EscapeDataString(RouteId)}",
+                new UpdateRouteRequest(editForm.ClusterId, editForm.Host, editForm.Path));
+            if (!response.IsSuccessStatusCode)
+            {
+                var errorResponse = await response.Content.ReadFromJsonAsync<ErrorResponse>();
+                editError = errorResponse?.error ?? $"Failed to update route (HTTP {(int)response.StatusCode}).";
+                return;
+            }
+
+            isEditing = false;
+            saveSuccess = "Route updated successfully.";
+            await LoadRouteAsync();
+        }
+        catch (Exception ex)
+        {
+            editError = ex.Message;
+        }
+        finally
+        {
+            submitting = false;
+        }
+    }
+
+    private static string ClusterHref(string clusterId)
+        => $"clusters/{Uri.EscapeDataString(clusterId)}";
+
+    private sealed class RouteEditForm
+    {
+        public string? ClusterId { get; set; }
+        public string? Host { get; set; }
+        public string? Path { get; set; }
+    }
+
+    private record ProxyConfig(RouteEntry[] Routes, ClusterEntry[] Clusters, string[] ReadOnlyRouteIds);
+    private record RouteEntry(string? RouteId, string? ClusterId, MatchEntry? Match);
+    private record MatchEntry(string[]? Hosts, string? Path);
+    private record ClusterEntry(string? ClusterId);
+    private record PersistedRouteEntry(string? RouteId, string? ClusterId, string? Host, string? Path);
+    private record UpdateRouteRequest(string? ClusterId, string? Host, string? Path);
+    private record ErrorResponse(string? error);
+}
