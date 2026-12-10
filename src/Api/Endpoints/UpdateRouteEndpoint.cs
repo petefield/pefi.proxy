@@ -22,7 +22,6 @@ internal static class UpdateRouteEndpoint
             })
             .WithName("Update Route")
             .WithSummary("Update a database-backed route")
-            .WithOpenApi()
             .RequireAuthorization();
         return endpoints;
     }

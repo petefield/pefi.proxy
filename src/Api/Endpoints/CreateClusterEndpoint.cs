@@ -18,7 +18,7 @@ internal static class CreateClusterEndpoint
                 return result.ToHttpResult(cluster => Results.Created($"/clusters/{cluster.ClusterId}", cluster));
             })
             .WithName("Create Cluster")
-            .WithOpenApi()
+            .WithSummary("Create a proxy cluster")
             .RequireAuthorization();
         return endpoints;
     }

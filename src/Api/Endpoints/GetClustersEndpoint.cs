@@ -9,7 +9,7 @@ internal static class GetClustersEndpoint
         endpoints.MapGet("/clusters", async (ProxyManagementService management) =>
                 Results.Ok(await management.GetClustersAsync()))
             .WithName("Get Clusters")
-            .WithOpenApi()
+        .WithSummary("Get database-backed clusters")
             .RequireAuthorization();
         return endpoints;
     }

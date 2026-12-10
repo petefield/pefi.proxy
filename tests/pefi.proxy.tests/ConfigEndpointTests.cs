@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Linq.Expressions;
 using System.Net.Sockets;
+using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
@@ -78,6 +79,33 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
         var client = await CreateAuthenticatedClientAsync();
         var response = await client.GetAsync("/config");
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task SwaggerDocument_ContainsDashboardEndpointsAndSummaries()
+    {
+        using var response = await _factory.CreateClient().GetAsync("/swagger/v1/swagger.json");
+        response.EnsureSuccessStatusCode();
+
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var paths = document.RootElement.GetProperty("paths");
+        foreach (var path in new[]
+        {
+            "/config",
+            "/clusters",
+            "/routes",
+            "/clusters/{clusterId}",
+            "/routes/{routeId}",
+            "/auth/status",
+            "/auth/csrf",
+            "/auth/login",
+            "/auth/logout"
+        })
+            Assert.True(paths.TryGetProperty(path, out _), $"Swagger is missing '{path}'.");
+
+        Assert.Equal(
+            "Get the merged static and database-backed proxy configuration",
+            paths.GetProperty("/config").GetProperty("get").GetProperty("summary").GetString());
     }
 
     [Fact]

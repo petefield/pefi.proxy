@@ -20,7 +20,6 @@ internal static class UpdateClusterEndpoint
             })
             .WithName("Update Cluster")
             .WithSummary("Update a database-backed cluster")
-            .WithOpenApi()
             .RequireAuthorization();
         return endpoints;
     }

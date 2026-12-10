@@ -22,7 +22,7 @@ internal static class CreateRouteEndpoint
                     new global::CreateRouteResponse(route.RouteId, route.ClusterId, route.Host, route.Path)));
             })
             .WithName("Create Route")
-            .WithOpenApi()
+            .WithSummary("Create a proxy route")
             .RequireAuthorization();
         return endpoints;
     }

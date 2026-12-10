@@ -9,7 +9,7 @@ internal static class GetRoutesEndpoint
         endpoints.MapGet("/routes", async (ProxyManagementService management) =>
                 Results.Ok(await management.GetRoutesAsync()))
             .WithName("Get Routes")
-            .WithOpenApi()
+        .WithSummary("Get database-backed routes")
             .RequireAuthorization();
         return endpoints;
     }
