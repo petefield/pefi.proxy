@@ -306,68 +306,6 @@ code {
     border-color: rgba(167, 139, 250, 0.3);
 }
 
-/* ============================================
-   Route cards
-   ============================================ */
-
-.route-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(380px, 100%), 1fr));
-    gap: 1.25rem;
-    margin-top: 1.5rem;
-}
-
-.route-card {
-    background: var(--bg-card);
-    border: 1px solid var(--border-color);
-    border-radius: 0.75rem;
-    padding: 1.25rem;
-    transition: all 0.25s ease;
-    position: relative;
-    overflow: hidden;
-}
-
-.route-card-link {
-    display: block;
-    color: inherit;
-    text-decoration: none;
-}
-
-.route-card-link:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 3px;
-}
-
-.route-card::before {
-    content: '';
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    height: 2px;
-    background: linear-gradient(90deg, var(--accent), var(--accent-purple));
-    opacity: 0;
-    transition: opacity 0.25s ease;
-}
-
-.route-card:hover {
-    background: var(--bg-card-hover);
-    border-color: var(--border-glow);
-    box-shadow: 0 4px 24px rgba(56, 189, 248, 0.08);
-    transform: translateY(-2px);
-}
-
-.route-card:hover::before {
-    opacity: 1;
-}
-
-.route-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 0.75rem;
-}
-
 .route-id {
     font-weight: 600;
     font-size: 1.1rem;
@@ -483,6 +421,82 @@ code {
     font-weight: 500;
     display: block;
     margin-bottom: 0.4rem;
+}
+
+.dashboard-table-scroll {
+    overflow-x: auto;
+    margin-top: 1.5rem;
+    border: 1px solid var(--border-color);
+    border-radius: 0.75rem;
+    background: var(--bg-card);
+}
+
+.dashboard-table {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: left;
+}
+
+.dashboard-route-table {
+    min-width: 52rem;
+}
+
+.dashboard-cluster-table {
+    min-width: 42rem;
+}
+
+.dashboard-table th,
+.dashboard-table td {
+    padding: 0.85rem 1rem;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    vertical-align: middle;
+}
+
+.dashboard-table thead th {
+    color: var(--text-muted);
+    background: rgba(15, 23, 42, 0.5);
+    font-size: 0.75rem;
+    font-weight: 500;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    white-space: nowrap;
+}
+
+.dashboard-table tbody tr:last-child > * {
+    border-bottom: 0;
+}
+
+.dashboard-table tbody tr:hover {
+    background: var(--bg-card-hover);
+}
+
+.dashboard-table tbody th {
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.dashboard-table-link {
+    font-family: var(--font-mono);
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.dashboard-table code {
+    white-space: nowrap;
+}
+
+.dashboard-table-destinations {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.4rem;
+}
+
+.dashboard-table-destination {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0.5rem 1rem;
 }
 
 .destination {

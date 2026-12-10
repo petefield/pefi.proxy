@@ -63,36 +63,41 @@ else if (config is not null)
 {
     <div class="route-count">@config.Routes.Length routes active</div>
 
-    <div class="route-grid">
-        @foreach (var route in config.Routes)
-        {
-            var isReadOnly = config.ReadOnlyRouteIds.Contains(route.RouteId, StringComparer.OrdinalIgnoreCase);
-            <a class="route-card route-card-link" href="@RouteHref(route.RouteId)">
-                <div class="route-header">
-                    <span class="route-id">@route.RouteId</span>
-                    @if (isReadOnly)
-                    {
-                        <span class="badge">Read-only configuration</span>
-                    }
-                    else
-                    {
-                        <span class="badge">View details</span>
-                    }
-                </div>
-                <div class="route-detail">
-                    <span class="route-detail-label">Host</span>
-                    <span>@(route.Match?.Hosts is not null ? string.Join(", ", route.Match.Hosts) : "—")</span>
-                </div>
-                <div class="route-detail">
-                    <span class="route-detail-label">Cluster</span>
-                    <span class="badge">@(route.ClusterId ?? "no cluster")</span>
-                </div>
-                <div class="route-detail">
-                    <span class="route-detail-label">Path</span>
-                    <span>@(route.Match?.Path ?? "—")</span>
-                </div>
-            </a>
-        }
+    <div class="dashboard-table-scroll" role="region" aria-label="Routes" tabindex="0">
+        <table class="dashboard-table dashboard-route-table">
+            <caption class="visually-hidden">Configured routes</caption>
+            <thead>
+                <tr>
+                    <th scope="col">Route</th>
+                    <th scope="col">Host</th>
+                    <th scope="col">Path</th>
+                    <th scope="col">Cluster</th>
+                    <th scope="col">Source</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var route in config.Routes)
+                {
+                    var isReadOnly = config.ReadOnlyRouteIds.Contains(route.RouteId, StringComparer.OrdinalIgnoreCase);
+                    <tr>
+                        <th scope="row"><a class="dashboard-table-link" href="@RouteHref(route.RouteId)">@route.RouteId</a></th>
+                        <td>@(route.Match?.Hosts is not null ? string.Join(", ", route.Match.Hosts) : "—")</td>
+                        <td><code>@(route.Match?.Path ?? "—")</code></td>
+                        <td>@(route.ClusterId ?? "—")</td>
+                        <td>
+                            @if (isReadOnly)
+                            {
+                                <span class="badge">Read-only configuration</span>
+                            }
+                            else
+                            {
+                                <span class="badge badge-purple">Database</span>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
     </div>
 
     @if (config.Routes.Length == 0)

@@ -65,37 +65,54 @@ else if (config is not null)
 {
     <div class="route-count">@config.Clusters.Length clusters configured</div>
 
-    <div class="route-grid">
-        @foreach (var cluster in config.Clusters)
-        {
-            var isReadOnly = config.ReadOnlyClusterIds.Contains(cluster.ClusterId, StringComparer.OrdinalIgnoreCase);
-            <a class="route-card route-card-link" href="@ClusterHref(cluster.ClusterId)">
-                <div class="route-header">
-                    <span class="route-id">@cluster.ClusterId</span>
-                    <span class="badge badge-purple">@(cluster.Destinations?.Count ?? 0) destination@(cluster.Destinations?.Count == 1 ? "" : "s")</span>
-                    @if (isReadOnly)
-                    {
-                        <span class="badge">Read-only configuration</span>
-                    }
-                    else
-                    {
-                        <span class="badge">View details</span>
-                    }
-                </div>
-                @if (cluster.Destinations is not null && cluster.Destinations.Count > 0)
+    <div class="dashboard-table-scroll" role="region" aria-label="Clusters" tabindex="0">
+        <table class="dashboard-table dashboard-cluster-table">
+            <caption class="visually-hidden">Configured clusters</caption>
+            <thead>
+                <tr>
+                    <th scope="col">Cluster</th>
+                    <th scope="col">Destinations</th>
+                    <th scope="col">Source</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var cluster in config.Clusters)
                 {
-                    <div class="route-destinations">
-                        @foreach (var destination in cluster.Destinations)
-                        {
-                            <div class="destination">
-                                <span class="dest-key">@destination.Key</span>
-                                <span class="dest-address">@destination.Value.Address</span>
-                            </div>
-                        }
-                    </div>
+                    var isReadOnly = config.ReadOnlyClusterIds.Contains(cluster.ClusterId, StringComparer.OrdinalIgnoreCase);
+                    <tr>
+                        <th scope="row"><a class="dashboard-table-link" href="@ClusterHref(cluster.ClusterId)">@cluster.ClusterId</a></th>
+                        <td>
+                            @if (cluster.Destinations is { Count: > 0 })
+                            {
+                                <div class="dashboard-table-destinations">
+                                    @foreach (var destination in cluster.Destinations)
+                                    {
+                                        <div class="dashboard-table-destination">
+                                            <span class="dest-key">@destination.Key</span>
+                                            <span class="dest-address">@destination.Value.Address</span>
+                                        </div>
+                                    }
+                                </div>
+                            }
+                            else
+                            {
+                                <span class="text-muted">No destinations</span>
+                            }
+                        </td>
+                        <td>
+                            @if (isReadOnly)
+                            {
+                                <span class="badge">Read-only configuration</span>
+                            }
+                            else
+                            {
+                                <span class="badge badge-purple">Database</span>
+                            }
+                        </td>
+                    </tr>
                 }
-            </a>
-        }
+            </tbody>
+        </table>
     </div>
 
     @if (config.Clusters.Length == 0)
