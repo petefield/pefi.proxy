@@ -9,7 +9,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../../src/pefi.proxy.csproj" />
+    <ProjectReference Include="../../src/PeFi.Proxy.Api/pefi.proxy.csproj" />
   </ItemGroup>
 
   <ItemGroup>

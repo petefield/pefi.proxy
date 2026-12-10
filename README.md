@@ -26,7 +26,7 @@ The projects are separated by responsibility and compile-time dependencies:
 
 | Project | Responsibility |
 |---|---|
-| `src/pefi.proxy.csproj` | ASP.NET Core host, middleware, authentication setup, and endpoint composition. Each HTTP endpoint mapping lives in its own file under `src/Api/Endpoints`. |
+| `src/PeFi.Proxy.Api/pefi.proxy.csproj` | ASP.NET Core host, middleware, authentication setup, and endpoint composition. Each HTTP endpoint mapping lives in its own file under `src/PeFi.Proxy.Api/Endpoints`. |
 | `PeFi.Proxy.Application` | Proxy management use cases and repository/runtime-configuration interfaces. Depends only on Domain. |
 | `PeFi.Proxy.Domain` | Route and cluster domain entities, with no framework or persistence dependencies. |
 | `PeFi.Proxy.Infrastructure` | Adapters for `pefi.persistence`, YARP configuration and validation, startup configuration loading, and TLS certificates. Implements Application interfaces. |
@@ -163,7 +163,7 @@ export Messaging__username=guest
 export Messaging__password=guest
 
 # Run the application
-dotnet run --project src/pefi.proxy.csproj
+dotnet run --project src/PeFi.Proxy.Api/pefi.proxy.csproj
 ```
 
 The proxy will start on `http://localhost:5053` (or the port configured in `launchSettings.json`). The dashboard is available at `/dashboard` and the config API at `/config`.

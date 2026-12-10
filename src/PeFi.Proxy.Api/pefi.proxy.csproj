@@ -27,16 +27,10 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Dashboard\Dashboard.csproj" />
-    <ProjectReference Include="PeFi.Proxy.Application\PeFi.Proxy.Application.csproj" />
-    <ProjectReference Include="PeFi.Proxy.Domain\PeFi.Proxy.Domain.csproj" />
-    <ProjectReference Include="PeFi.Proxy.Infrastructure\PeFi.Proxy.Infrastructure.csproj" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <Compile Remove="PeFi.Proxy.Application\**\*.cs" />
-    <Compile Remove="PeFi.Proxy.Domain\**\*.cs" />
-    <Compile Remove="PeFi.Proxy.Infrastructure\**\*.cs" />
+    <ProjectReference Include="..\..\Dashboard\Dashboard.csproj" />
+    <ProjectReference Include="..\PeFi.Proxy.Application\PeFi.Proxy.Application.csproj" />
+    <ProjectReference Include="..\PeFi.Proxy.Domain\PeFi.Proxy.Domain.csproj" />
+    <ProjectReference Include="..\PeFi.Proxy.Infrastructure\PeFi.Proxy.Infrastructure.csproj" />
   </ItemGroup>
 
 </Project>
