@@ -14,9 +14,17 @@ public static class AntiforgeryHttpExtensions
 
     public static async Task<HttpResponseMessage> PostWithAntiforgeryAsync(
         this HttpClient client, string requestUri)
+        => await SendWithAntiforgeryAsync(client, HttpMethod.Post, requestUri);
+
+    public static async Task<HttpResponseMessage> DeleteWithAntiforgeryAsync(
+        this HttpClient client, string requestUri)
+        => await SendWithAntiforgeryAsync(client, HttpMethod.Delete, requestUri);
+
+    private static async Task<HttpResponseMessage> SendWithAntiforgeryAsync(
+        HttpClient client, HttpMethod method, string requestUri)
     {
         var token = await GetRequestTokenAsync(client);
-        using var request = new HttpRequestMessage(HttpMethod.Post, requestUri);
+        using var request = new HttpRequestMessage(method, requestUri);
         request.Headers.Add("X-CSRF-TOKEN", token);
         return await client.SendAsync(request);
     }

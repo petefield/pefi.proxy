@@ -182,6 +182,44 @@ public sealed class ProxyManagementService(
         }
     }
 
+    public async Task<ManagementResult<bool>> DeleteRouteAsync(
+        string routeId,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(routeId))
+            return Failure<bool>(ManagementErrorKind.BadRequest, "routeId is required.");
+
+        await configurationLock.WaitAsync(cancellationToken);
+        try
+        {
+            var configuration = runtimeConfiguration.GetConfiguration();
+            if (configuration.StaticRoutes.Any(route =>
+                string.Equals(route.RouteId, routeId, StringComparison.OrdinalIgnoreCase)))
+                return Failure<bool>(ManagementErrorKind.Conflict, "Configuration-defined routes cannot be deleted here.");
+
+            var existing = (await routeRepository.GetAllAsync())
+                .FirstOrDefault(route => string.Equals(route.RouteId, routeId, StringComparison.OrdinalIgnoreCase));
+            if (existing is null || !configuration.DynamicRoutes.Any(route =>
+                string.Equals(route.RouteId, routeId, StringComparison.OrdinalIgnoreCase)))
+                return Failure<bool>(ManagementErrorKind.NotFound, "Route not found.");
+
+            if (routeRepository is not IRouteDeletionRepository deletionRepository)
+                return Failure<bool>(ManagementErrorKind.Conflict, "The route repository does not support deletion.");
+
+            await deletionRepository.DeleteAsync(existing.Id);
+
+            var routes = configuration.DynamicRoutes
+                .Where(route => !string.Equals(route.RouteId, routeId, StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            runtimeConfiguration.UpdateDynamicConfiguration(routes, configuration.DynamicClusters);
+            return ManagementResult<bool>.Success(true);
+        }
+        finally
+        {
+            configurationLock.Release();
+        }
+    }
+
     public async Task<ManagementResult<Cluster>> UpdateClusterAsync(
         string clusterId,
         Dictionary<string, string>? requestedDestinations,
@@ -230,6 +268,54 @@ public sealed class ProxyManagementService(
                 .ToArray();
             runtimeConfiguration.UpdateDynamicConfiguration(configuration.DynamicRoutes, clusters);
             return ManagementResult<Cluster>.Success(replacement);
+        }
+        finally
+        {
+            configurationLock.Release();
+        }
+    }
+
+    public async Task<ManagementResult<bool>> DeleteClusterAsync(
+        string clusterId,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(clusterId))
+            return Failure<bool>(ManagementErrorKind.BadRequest, "clusterId is required.");
+
+        await configurationLock.WaitAsync(cancellationToken);
+        try
+        {
+            var configuration = runtimeConfiguration.GetConfiguration();
+            if (configuration.StaticClusters.Any(cluster =>
+                string.Equals(cluster.ClusterId, clusterId, StringComparison.OrdinalIgnoreCase)))
+                return Failure<bool>(ManagementErrorKind.Conflict, "Configuration-defined clusters cannot be deleted here.");
+
+            var existing = (await clusterRepository.GetAllAsync())
+                .FirstOrDefault(cluster => string.Equals(cluster.ClusterId, clusterId, StringComparison.OrdinalIgnoreCase));
+            if (existing is null || !configuration.DynamicClusters.Any(cluster =>
+                string.Equals(cluster.ClusterId, clusterId, StringComparison.OrdinalIgnoreCase)))
+                return Failure<bool>(ManagementErrorKind.NotFound, "Cluster not found.");
+
+            var dependentRoutes = configuration.StaticRoutes
+                .Concat(configuration.DynamicRoutes)
+                .Where(route => string.Equals(route.ClusterId, clusterId, StringComparison.OrdinalIgnoreCase))
+                .Select(route => route.RouteId)
+                .ToArray();
+            if (dependentRoutes.Length > 0)
+                return Failure<bool>(
+                    ManagementErrorKind.Conflict,
+                    $"Cluster '{clusterId}' is used by route(s): {string.Join(", ", dependentRoutes)}. Remove or reassign those routes first.");
+
+            if (clusterRepository is not IClusterDeletionRepository deletionRepository)
+                return Failure<bool>(ManagementErrorKind.Conflict, "The cluster repository does not support deletion.");
+
+            await deletionRepository.DeleteAsync(existing.Id);
+
+            var clusters = configuration.DynamicClusters
+                .Where(cluster => !string.Equals(cluster.ClusterId, clusterId, StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            runtimeConfiguration.UpdateDynamicConfiguration(configuration.DynamicRoutes, clusters);
+            return ManagementResult<bool>.Success(true);
         }
         finally
         {

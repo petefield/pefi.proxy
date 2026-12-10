@@ -179,6 +179,8 @@ app.MapCreateClusterEndpoint();
 app.MapCreateRouteEndpoint();
 app.MapUpdateRouteEndpoint();
 app.MapUpdateClusterEndpoint();
+app.MapDeleteRouteEndpoint();
+app.MapDeleteClusterEndpoint();
 
 app.UseBlazorFrameworkFiles("/dashboard");
 app.UseStaticFiles();

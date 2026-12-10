@@ -68,6 +68,20 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
                         clusters[index] = call.ArgAt<PersistedCluster>(3);
                         return Task.FromResult<PersistedCluster?>(clusters[index]);
                     });
+                dataStore.Delete<PersistedRoute>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<Expression<Func<PersistedRoute, bool>>>())
+                    .Returns(call =>
+                    {
+                        var predicate = call.ArgAt<Expression<Func<PersistedRoute, bool>>>(2).Compile();
+                        routes.RemoveAll(route => predicate(route));
+                        return Task.CompletedTask;
+                    });
+                dataStore.Delete<PersistedCluster>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<Expression<Func<PersistedCluster, bool>>>())
+                    .Returns(call =>
+                    {
+                        var predicate = call.ArgAt<Expression<Func<PersistedCluster, bool>>>(2).Compile();
+                        clusters.RemoveAll(cluster => predicate(cluster));
+                        return Task.CompletedTask;
+                    });
                 services.AddSingleton(dataStore);
             });
         });
@@ -103,6 +117,8 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
         })
             Assert.True(paths.TryGetProperty(path, out _), $"Swagger is missing '{path}'.");
 
+        Assert.True(paths.GetProperty("/routes/{routeId}").TryGetProperty("delete", out _));
+        Assert.True(paths.GetProperty("/clusters/{clusterId}").TryGetProperty("delete", out _));
         Assert.Equal(
             "Get the merged static and database-backed proxy configuration",
             paths.GetProperty("/config").GetProperty("get").GetProperty("summary").GetString());
@@ -115,6 +131,8 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/config")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/routes")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/clusters")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.DeleteAsync("/routes/unauthorized")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.DeleteAsync("/clusters/unauthorized")).StatusCode);
 
         var invalidLogin = await client.PostAsJsonAsync("/auth/login", new { username = "admin", password = "wrong" });
         Assert.Equal(HttpStatusCode.Unauthorized, invalidLogin.StatusCode);
@@ -146,6 +164,7 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
 
         var csrfRequired = await client.PostAsJsonAsync("/clusters", new { clusterId = "csrf-test", destinations = new Dictionary<string, string> { ["one"] = "http://localhost:1234" } });
         Assert.Equal(HttpStatusCode.BadRequest, csrfRequired.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.DeleteAsync("/routes/csrf-test")).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsync("/auth/logout", null)).StatusCode);
 
         using var logout = await client.PostWithAntiforgeryAsync("/auth/logout");
@@ -361,12 +380,81 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
         Assert.Equal("http://localhost:1234", Assert.Single(config!.clusters, c => c.clusterId == "vanished").destinations!["one"].address);
     }
 
+    [Fact]
+    public async Task DeleteRoute_RemovesDatabaseRouteAndProtectsConfigurationRoutes()
+    {
+        var client = await CreateAuthenticatedClientAsync();
+        (await PostJsonAsync(client, "/clusters", new
+        {
+            clusterId = "route-delete-cluster",
+            destinations = new Dictionary<string, string> { ["one"] = "http://localhost:1234" }
+        })).EnsureSuccessStatusCode();
+        (await PostJsonAsync(client, "/routes", new
+        {
+            routeId = "route-to-delete",
+            clusterId = "route-delete-cluster",
+            host = "delete.example.com"
+        })).EnsureSuccessStatusCode();
+
+        using var response = await client.DeleteWithAntiforgeryAsync("/routes/route-to-delete");
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+
+        var config = await client.GetFromJsonAsync<ConfigResponse>("/config");
+        Assert.DoesNotContain(config!.routes, route => route.routeId == "route-to-delete");
+        var persistedRoutes = await client.GetFromJsonAsync<PersistedRouteResponse[]>("/routes");
+        Assert.DoesNotContain(persistedRoutes!, route => route.routeId == "route-to-delete");
+
+        Assert.Equal(HttpStatusCode.Conflict,
+            (await client.DeleteWithAntiforgeryAsync("/routes/static-test")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await client.DeleteWithAntiforgeryAsync("/routes/missing-route")).StatusCode);
+    }
+
+    [Fact]
+    public async Task DeleteCluster_RejectsInUseClustersThenDeletesWhenUnused()
+    {
+        var client = await CreateAuthenticatedClientAsync();
+        (await PostJsonAsync(client, "/clusters", new
+        {
+            clusterId = "cluster-to-delete",
+            destinations = new Dictionary<string, string> { ["one"] = "http://localhost:1234" }
+        })).EnsureSuccessStatusCode();
+        (await PostJsonAsync(client, "/routes", new
+        {
+            routeId = "route-using-delete-cluster",
+            clusterId = "cluster-to-delete",
+            host = "in-use.example.com"
+        })).EnsureSuccessStatusCode();
+
+        using var inUseResponse = await client.DeleteWithAntiforgeryAsync("/clusters/cluster-to-delete");
+        Assert.Equal(HttpStatusCode.Conflict, inUseResponse.StatusCode);
+        Assert.Contains("route-using-delete-cluster", await inUseResponse.Content.ReadAsStringAsync());
+
+        using var deleteRouteResponse = await client.DeleteWithAntiforgeryAsync("/routes/route-using-delete-cluster");
+        Assert.Equal(HttpStatusCode.NoContent, deleteRouteResponse.StatusCode);
+        using var deleteClusterResponse = await client.DeleteWithAntiforgeryAsync("/clusters/cluster-to-delete");
+        Assert.Equal(HttpStatusCode.NoContent, deleteClusterResponse.StatusCode);
+
+        var config = await client.GetFromJsonAsync<ConfigResponse>("/config");
+        Assert.DoesNotContain(config!.routes, route => route.routeId == "route-using-delete-cluster");
+        Assert.DoesNotContain(config.clusters, cluster => cluster.clusterId == "cluster-to-delete");
+        var persistedClusters = await client.GetFromJsonAsync<PersistedClusterResponse[]>("/clusters");
+        Assert.DoesNotContain(persistedClusters!, cluster => cluster.clusterId == "cluster-to-delete");
+
+        Assert.Equal(HttpStatusCode.Conflict,
+            (await client.DeleteWithAntiforgeryAsync("/clusters/static-test")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await client.DeleteWithAntiforgeryAsync("/clusters/missing-cluster")).StatusCode);
+    }
+
     // Simple response models for deserialization
     private record ConfigResponse(RouteEntry[] routes, ClusterEntry[] clusters);
     private record RouteEntry(string routeId, string clusterId, MatchEntry? match);
     private record MatchEntry(string[]? hosts, string? path);
     private record ClusterEntry(string clusterId, Dictionary<string, DestinationEntry>? destinations);
     private record DestinationEntry(string? address);
+    private record PersistedRouteResponse(string routeId);
+    private record PersistedClusterResponse(string clusterId);
     private record AuthenticationStatus(bool Authenticated);
 
     private async Task<HttpClient> CreateAuthenticatedClientAsync(WebApplicationFactory<Program>? factory = null)

@@ -13,6 +13,9 @@ Content-Type: application/json
   "path": "/{**catch-all}"
 }
 
+### Delete a persisted route
+DELETE {{baseUrl}}/routes/example-route
+
 ### Update a persisted cluster
 PUT {{baseUrl}}/clusters/example-cluster
 Content-Type: application/json
@@ -22,3 +25,6 @@ Content-Type: application/json
     "destination1": "http://host.docker.internal:2283"
   }
 }
+
+### Delete a persisted cluster (only when no routes use it)
+DELETE {{baseUrl}}/clusters/example-cluster

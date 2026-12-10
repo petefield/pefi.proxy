@@ -5,7 +5,7 @@ using PeFi.Proxy.Models;
 
 namespace PeFi.Proxy.Infrastructure.Persistence;
 
-internal sealed class PersistedClusterRepository(IDataStore dataStore) : IClusterRepository
+internal sealed class PersistedClusterRepository(IDataStore dataStore) : IClusterRepository, IClusterDeletionRepository
 {
     public async Task<IReadOnlyList<Cluster>> GetAllAsync()
         => (await dataStore.Get<PersistedCluster>("pefi", "clusters"))
@@ -24,6 +24,12 @@ internal sealed class PersistedClusterRepository(IDataStore dataStore) : ICluste
             ToPersistence(cluster));
         return updated is null ? null : ToDomain(updated);
     }
+
+    public async Task DeleteAsync(string id)
+        => await dataStore.Delete<PersistedCluster>(
+            "pefi",
+            "clusters",
+            current => current.Id == id);
 
     private static Cluster ToDomain(PersistedCluster cluster)
         => new(cluster.Id, cluster.ClusterId, cluster.Destinations);

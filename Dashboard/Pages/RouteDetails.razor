@@ -1,5 +1,7 @@
 @page "/routes/{RouteId}"
+@using System.Text.Json
 @inject HttpClient Http
+@inject NavigationManager Navigation
 
 <PageTitle>@(route?.RouteId ?? "Route") - PeFi Proxy</PageTitle>
 
@@ -31,11 +33,34 @@ else
                 <span class="badge badge-purple">Database route</span>
             }
         </div>
-        @if (persistedRoute is not null && !isEditing)
+        @if (persistedRoute is not null && !isEditing && !confirmingDelete)
         {
-            <button class="route-action-button" @onclick="BeginEdit">Edit route</button>
+            <div class="detail-page-actions">
+                <button class="route-action-button" @onclick="BeginEdit">Edit route</button>
+                <button class="route-action-button route-action-button-danger" @onclick="BeginDelete">Delete route</button>
+            </div>
         }
     </div>
+
+    @if (confirmingDelete)
+    {
+        <section class="delete-confirmation" aria-labelledby="delete-route-title">
+            <div>
+                <h2 id="delete-route-title">Delete this route?</h2>
+                <p>This will permanently remove <strong>@route.RouteId</strong> from the proxy.</p>
+            </div>
+            @if (deleteError is not null)
+            {
+                <div class="alert alert-danger" role="alert">@deleteError</div>
+            }
+            <div class="detail-page-actions">
+                <button type="button" class="route-action-button route-action-button-danger" disabled="@deleting" @onclick="DeleteRouteAsync">
+                    @(deleting ? "Deleting..." : "Confirm delete")
+                </button>
+                <button type="button" class="route-action-button" disabled="@deleting" @onclick="CancelDelete">Cancel</button>
+            </div>
+        </section>
+    }
 
     @if (isEditing && editForm is not null)
     {
@@ -106,11 +131,14 @@ else
     private RouteEditForm? editForm;
     private bool isReadOnly;
     private bool isEditing;
+    private bool confirmingDelete;
+    private bool deleting;
     private bool loading = true;
     private bool submitting;
     private string? error;
     private string? editError;
     private string? saveSuccess;
+    private string? deleteError;
 
     protected override Task OnParametersSetAsync()
         => LoadRouteAsync();
@@ -166,6 +194,63 @@ else
     {
         isEditing = false;
         editError = null;
+    }
+
+    private void BeginDelete()
+    {
+        if (persistedRoute is null)
+            return;
+
+        deleteError = null;
+        confirmingDelete = true;
+    }
+
+    private void CancelDelete()
+    {
+        confirmingDelete = false;
+        deleteError = null;
+    }
+
+    private async Task DeleteRouteAsync()
+    {
+        if (RouteId is null || persistedRoute is null || !confirmingDelete)
+            return;
+
+        deleting = true;
+        deleteError = null;
+        try
+        {
+            using var response = await Http.DeleteWithAntiforgeryAsync(
+                $"/routes/{Uri.EscapeDataString(RouteId)}");
+            if (!response.IsSuccessStatusCode)
+            {
+                var errorResponse = await response.Content.ReadFromJsonAsync<ErrorResponse>();
+                deleteError = errorResponse?.error ?? $"Failed to delete route (HTTP {(int)response.StatusCode}).";
+                return;
+            }
+
+            Navigation.NavigateTo("/dashboard/routes");
+        }
+        catch (HttpRequestException exception)
+        {
+            deleteError = exception.Message;
+        }
+        catch (JsonException exception)
+        {
+            deleteError = $"The server returned an invalid error response: {exception.Message}";
+        }
+        catch (OperationCanceledException exception)
+        {
+            deleteError = $"The delete request was cancelled or timed out: {exception.Message}";
+        }
+        catch (InvalidOperationException exception)
+        {
+            deleteError = exception.Message;
+        }
+        finally
+        {
+            deleting = false;
+        }
     }
 
     private async Task SaveRouteAsync()

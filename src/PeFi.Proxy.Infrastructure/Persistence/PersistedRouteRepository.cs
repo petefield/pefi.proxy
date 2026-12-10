@@ -5,7 +5,7 @@ using PeFi.Proxy.Models;
 
 namespace PeFi.Proxy.Infrastructure.Persistence;
 
-internal sealed class PersistedRouteRepository(IDataStore dataStore) : IRouteRepository
+internal sealed class PersistedRouteRepository(IDataStore dataStore) : IRouteRepository, IRouteDeletionRepository
 {
     public async Task<IReadOnlyList<Route>> GetAllAsync()
         => (await dataStore.Get<PersistedRoute>("pefi", "routes"))
@@ -24,6 +24,12 @@ internal sealed class PersistedRouteRepository(IDataStore dataStore) : IRouteRep
             ToPersistence(route));
         return updated is null ? null : ToDomain(updated);
     }
+
+    public async Task DeleteAsync(string id)
+        => await dataStore.Delete<PersistedRoute>(
+            "pefi",
+            "routes",
+            current => current.Id == id);
 
     private static Route ToDomain(PersistedRoute route)
         => new(route.Id, route.RouteId, route.ClusterId, route.Host, route.DestinationAddress, route.Path);
