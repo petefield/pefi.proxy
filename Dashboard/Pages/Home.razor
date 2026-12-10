@@ -1,17 +1,335 @@
 @page "/"
+@using System.Text.Json
+@inject HttpClient Http
 
-<PageTitle>PeFi Proxy Dashboard</PageTitle>
+<PageTitle>Overview - PeFi Proxy</PageTitle>
 
-<h1>Proxy Dashboard</h1>
-<p>View and monitor the current reverse proxy configuration.</p>
+<div class="home-dashboard">
+    <section class="home-hero" aria-labelledby="home-title">
+        <div class="home-hero-copy">
+            <div class="home-eyebrow">
+                <span class="home-eyebrow-mark" aria-hidden="true"></span>
+                REVERSE PROXY CONTROL PLANE
+            </div>
+            <h1 id="home-title">Your proxy, at a glance.</h1>
+            <p>Follow each configured request from its host to the upstream destination.</p>
 
-<div class="nav-cards">
-    <a href="routes" class="card">
-        <h3>Routes</h3>
-        <p>View all active proxy routes and their cluster mappings.</p>
-    </a>
-    <a href="clusters" class="card">
-        <h3>Clusters</h3>
-        <p>Manage upstream clusters and their destination addresses.</p>
-    </a>
+            <div class="home-hero-actions">
+                <a class="home-primary-link" href="routes">
+                    Explore routes <span aria-hidden="true">→</span>
+                </a>
+                <a class="home-secondary-link" href="clusters">Manage clusters</a>
+            </div>
+
+            <div class="home-sync-row">
+                <span class="home-sync-status @StatusClass" role="status" aria-live="polite">
+                    <span class="home-sync-dot" aria-hidden="true"></span>
+                    @StatusLabel
+                </span>
+                @if (lastFetchedAt is DateTimeOffset fetchedAt)
+                {
+                    <time class="home-sync-time" datetime="@fetchedAt.ToString("O")">
+                        Updated @fetchedAt.ToLocalTime().ToString("t")
+                    </time>
+                }
+                <button class="home-refresh-button" @onclick="LoadConfigAsync" disabled="@(loading || isRefreshing)">
+                    <svg class="@(isRefreshing || loading ? "is-spinning" : null)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                        <path d="M20 7v5h-5M4 17v-5h5" />
+                        <path d="M5.6 9a7 7 0 0 1 11.6-2L20 12M4 12l2.8 5a7 7 0 0 0 11.6-2" />
+                    </svg>
+                    @(isRefreshing || loading ? "Refreshing" : "Refresh")
+                </button>
+            </div>
+        </div>
+
+        <div class="home-hero-art" aria-hidden="true">
+            <svg viewBox="0 0 420 260" fill="none">
+                <path class="home-art-line" d="M36 130h108l52-70h75l48 70h65" />
+                <path class="home-art-line home-art-line-secondary" d="M36 130h108l52 70h75l48-70h65" />
+                <circle class="home-art-node" cx="36" cy="130" r="8" />
+                <circle class="home-art-node" cx="144" cy="130" r="8" />
+                <circle class="home-art-node home-art-node-bright" cx="196" cy="60" r="10" />
+                <circle class="home-art-node home-art-node-bright" cx="196" cy="200" r="10" />
+                <circle class="home-art-node" cx="271" cy="60" r="8" />
+                <circle class="home-art-node" cx="271" cy="200" r="8" />
+                <circle class="home-art-node home-art-node-center" cx="319" cy="130" r="13" />
+                <circle class="home-art-node" cx="384" cy="130" r="8" />
+            </svg>
+            <div class="home-art-glow"></div>
+        </div>
+    </section>
+
+    @if (error is not null)
+    {
+        <div class="home-config-error" role="alert">
+            <strong>Configuration sync issue</strong>
+            <span>@error</span>
+            @if (config is not null)
+            {
+                <span>Showing the last successfully loaded configuration.</span>
+            }
+        </div>
+    }
+
+    @if (config is not null)
+    {
+        <section class="home-stat-grid" aria-label="Configuration summary">
+            <a class="home-stat-card" href="routes" style="--home-stagger: 0ms">
+                <span class="home-stat-icon home-stat-icon-blue" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                        <circle cx="6" cy="6" r="2.5" />
+                        <circle cx="18" cy="18" r="2.5" />
+                        <path d="M8.5 6H13a3 3 0 0 1 3 3v6a3 3 0 0 0 2 2.8" />
+                    </svg>
+                </span>
+                <span class="home-stat-value">@config.Routes.Length</span>
+                <span class="home-stat-label">Routes</span>
+                <span class="home-stat-note">Configured request paths</span>
+            </a>
+            <a class="home-stat-card" href="clusters" style="--home-stagger: 70ms">
+                <span class="home-stat-icon home-stat-icon-purple" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                        <circle cx="12" cy="12" r="3" />
+                        <circle cx="5" cy="6" r="2" />
+                        <circle cx="19" cy="6" r="2" />
+                        <circle cx="5" cy="18" r="2" />
+                        <circle cx="19" cy="18" r="2" />
+                        <path d="m7 7.5 3 2.7m7-2.7-3 2.7m-7 6.3 3-2.7m7 2.7-3-2.7" />
+                    </svg>
+                </span>
+                <span class="home-stat-value">@config.Clusters.Length</span>
+                <span class="home-stat-label">Clusters</span>
+                <span class="home-stat-note">Configured upstream groups</span>
+            </a>
+            <a class="home-stat-card" href="clusters" style="--home-stagger: 140ms">
+                <span class="home-stat-icon home-stat-icon-green" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                        <rect x="4" y="4" width="16" height="6" rx="2" />
+                        <rect x="4" y="14" width="16" height="6" rx="2" />
+                        <path d="M8 7h.01M8 17h.01M12 7h4m-4 10h4" stroke-linecap="round" />
+                    </svg>
+                </span>
+                <span class="home-stat-value">@DestinationCount</span>
+                <span class="home-stat-label">Destinations</span>
+                <span class="home-stat-note">Across all configured clusters</span>
+            </a>
+            <div class="home-stat-card home-stat-card-static" style="--home-stagger: 210ms">
+                <span class="home-stat-icon home-stat-icon-amber" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                        <path d="M12 3 19 6v5c0 4.5-2.9 8-7 10-4.1-2-7-5.5-7-10V6l7-3Z" />
+                        <path d="m9 12 2 2 4-4" />
+                    </svg>
+                </span>
+                <span class="home-stat-value">@ReadOnlyEntryCount</span>
+                <span class="home-stat-label">Read-only entries</span>
+                <span class="home-stat-note">Loaded from configuration files</span>
+            </div>
+        </section>
+
+        <section class="home-topology-section" aria-labelledby="topology-title">
+            <div class="home-section-heading">
+                <div>
+                    <span class="home-section-kicker">CONFIGURATION MAP</span>
+                    <h2 id="topology-title">Request paths</h2>
+                    <p>See how each route connects to its cluster and upstreams.</p>
+                </div>
+                <a class="home-section-link" href="routes">
+                    All @config.Routes.Length routes <span aria-hidden="true">→</span>
+                </a>
+            </div>
+
+            @if (config.Routes.Length == 0)
+            {
+                <div class="home-empty-state">
+                    <span class="home-empty-mark" aria-hidden="true">+</span>
+                    <div>
+                        <strong>No routes configured yet</strong>
+                        <p>Create a route to start mapping incoming requests.</p>
+                    </div>
+                    <a class="home-secondary-link" href="routes">Create a route</a>
+                </div>
+            }
+            else
+            {
+                <div class="home-topology-list">
+                    @foreach (var route in config.Routes.Take(PreviewRouteLimit))
+                    {
+                        var cluster = FindCluster(route.ClusterId);
+                        <article class="home-topology-row">
+                            <a class="home-topology-node home-node-route" href="@RouteHref(route.RouteId)">
+                                <span class="home-node-kicker">ROUTE</span>
+                                <strong title="@route.RouteId">@route.RouteId</strong>
+                                <small title="@RouteSummary(route)">@RouteSummary(route)</small>
+                            </a>
+                            <span class="home-flow-connector" aria-hidden="true"><span></span></span>
+                            @if (cluster is not null)
+                            {
+                                <a class="home-topology-node home-node-cluster" href="@ClusterHref(cluster.ClusterId)">
+                                    <span class="home-node-kicker">CLUSTER</span>
+                                    <strong title="@cluster.ClusterId">@cluster.ClusterId</strong>
+                                    <small>@(cluster.Destinations?.Count ?? 0) @(cluster.Destinations?.Count == 1 ? "destination" : "destinations")</small>
+                                </a>
+                            }
+                            else
+                            {
+                                <a class="home-topology-node home-node-cluster home-node-unmapped" href="clusters">
+                                    <span class="home-node-kicker">CLUSTER</span>
+                                    <strong>No cluster mapped</strong>
+                                    <small>Review this route's target</small>
+                                </a>
+                            }
+                            <span class="home-flow-connector" aria-hidden="true"><span></span></span>
+                            <div class="home-topology-node home-node-destinations">
+                                <span class="home-node-kicker">UPSTREAMS</span>
+                                @if (cluster?.Destinations is { Count: > 0 } destinations)
+                                {
+                                    <div class="home-destination-list">
+                                        @foreach (var destination in destinations.Take(2))
+                                        {
+                                            var address = destination.Value.Address ?? "Address not set";
+                                            <div class="home-destination-entry">
+                                                <span class="home-destination-dot" aria-hidden="true"></span>
+                                                <span class="home-destination-name">@destination.Key</span>
+                                                <code title="@address">@address</code>
+                                            </div>
+                                        }
+                                        @if (destinations.Count > 2)
+                                        {
+                                            <small class="home-more-destinations">+@(destinations.Count - 2) more destinations</small>
+                                        }
+                                    </div>
+                                }
+                                else
+                                {
+                                    <span class="home-no-destinations">No upstream destinations</span>
+                                }
+                            </div>
+                        </article>
+                    }
+                </div>
+
+                @if (config.Routes.Length > PreviewRouteLimit)
+                {
+                    <a class="home-view-more" href="routes">
+                        View all @config.Routes.Length routes <span aria-hidden="true">→</span>
+                    </a>
+                }
+            }
+        </section>
+    }
+    else if (loading)
+    {
+        <section class="home-stat-grid home-stat-grid-loading" aria-label="Loading configuration" aria-busy="true">
+            @for (var index = 0; index < 4; index++)
+            {
+                <div class="home-stat-skeleton" aria-hidden="true">
+                    <span></span>
+                    <span></span>
+                    <span></span>
+                </div>
+            }
+        </section>
+    }
 </div>
+
+@code {
+    private const int PreviewRouteLimit = 5;
+
+    private ProxyConfig? config;
+    private bool loading = true;
+    private bool isRefreshing;
+    private string? error;
+    private DateTimeOffset? lastFetchedAt;
+
+    private int DestinationCount
+        => config?.Clusters.Sum(cluster => cluster.Destinations?.Count ?? 0) ?? 0;
+
+    private int ReadOnlyEntryCount
+        => config is null ? 0 : config.ReadOnlyRouteIds.Length + config.ReadOnlyClusterIds.Length;
+
+    private string StatusLabel
+        => loading ? "Loading configuration"
+            : isRefreshing ? "Refreshing configuration"
+            : error is not null ? "Configuration sync issue"
+            : config is not null ? "Configuration loaded"
+            : "Configuration not loaded";
+
+    private string StatusClass
+        => loading || isRefreshing ? "is-loading"
+            : error is not null ? "has-error"
+            : config is not null ? "is-loaded"
+            : string.Empty;
+
+    protected override async Task OnInitializedAsync()
+        => await LoadConfigAsync();
+
+    private async Task LoadConfigAsync()
+    {
+        loading = config is null;
+        isRefreshing = config is not null;
+        error = null;
+
+        try
+        {
+            var loadedConfig = await Http.GetFromJsonAsync<ProxyConfig>("/config");
+            if (loadedConfig is null)
+            {
+                error = "The proxy returned an empty configuration response.";
+                return;
+            }
+
+            config = loadedConfig;
+            lastFetchedAt = DateTimeOffset.Now;
+        }
+        catch (HttpRequestException exception)
+        {
+            error = $"Could not load configuration: {exception.Message}";
+        }
+        catch (JsonException exception)
+        {
+            error = $"The proxy returned invalid configuration data: {exception.Message}";
+        }
+        catch (OperationCanceledException exception)
+        {
+            error = $"The configuration request was cancelled or timed out: {exception.Message}";
+        }
+        finally
+        {
+            loading = false;
+            isRefreshing = false;
+        }
+    }
+
+    private ClusterEntry? FindCluster(string? clusterId)
+        => config?.Clusters.FirstOrDefault(cluster =>
+            string.Equals(cluster.ClusterId, clusterId, StringComparison.OrdinalIgnoreCase));
+
+    private static string RouteSummary(RouteEntry route)
+    {
+        var hostSummary = route.Match?.Hosts is { Length: > 0 } hosts
+            ? string.Join(", ", hosts)
+            : "Any host";
+        var path = route.Match?.Path;
+        return string.IsNullOrWhiteSpace(path) ? hostSummary : $"{hostSummary} · {path}";
+    }
+
+    private static string RouteHref(string? routeId)
+        => $"routes/{Uri.EscapeDataString(routeId ?? string.Empty)}";
+
+    private static string ClusterHref(string? clusterId)
+        => $"clusters/{Uri.EscapeDataString(clusterId ?? string.Empty)}";
+
+    private sealed record ProxyConfig(
+        RouteEntry[] Routes,
+        ClusterEntry[] Clusters,
+        string[] ReadOnlyRouteIds,
+        string[] ReadOnlyClusterIds);
+
+    private sealed record RouteEntry(string? RouteId, string? ClusterId, MatchEntry? Match);
+
+    private sealed record MatchEntry(string[]? Hosts, string? Path);
+
+    private sealed record ClusterEntry(string? ClusterId, Dictionary<string, DestinationEntry>? Destinations);
+
+    private sealed record DestinationEntry(string? Address);
+}
