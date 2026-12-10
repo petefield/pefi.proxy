@@ -1,10 +1,13 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Linq.Expressions;
+using System.Net.Sockets;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
+using Dashboard;
 using pefi.persistence;
 using PeFi.Proxy.Models;
 using Xunit;
@@ -16,6 +19,7 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
     private readonly WebApplicationFactory<Program> _factory;
     private readonly List<PersistedRoute> _routes = [];
     private readonly List<PersistedCluster> _clusters = [];
+    private readonly int _upstreamPort = GetAvailablePort();
 
     public ConfigEndpointTests(WebApplicationFactory<Program> factory)
     {
@@ -26,9 +30,11 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
                 config.AddInMemoryCollection(new Dictionary<string, string?>
                 {
                     ["MongoDB:ConnectionString"] = "mongodb://localhost:27017",
+                    ["DashboardAuth:Username"] = "admin",
+                    ["DashboardAuth:Password"] = "test-dashboard-password",
                     ["ReverseProxy:Routes:static-test:ClusterId"] = "static-test",
                     ["ReverseProxy:Routes:static-test:Match:Hosts:0"] = "static-test.example.com",
-                    ["ReverseProxy:Clusters:static-test:Destinations:destination1:Address"] = "http://localhost:12345",
+                    ["ReverseProxy:Clusters:static-test:Destinations:destination1:Address"] = $"http://127.0.0.1:{_upstreamPort}",
                 });
             });
 
@@ -69,15 +75,76 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
     [Fact]
     public async Task GetConfig_ReturnsOk()
     {
-        var client = _factory.CreateClient();
+        var client = await CreateAuthenticatedClientAsync();
         var response = await client.GetAsync("/config");
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
     [Fact]
-    public async Task GetConfig_ReturnsJsonWithRoutesAndClusters()
+    public async Task DashboardApi_RequiresLogin_AndSupportsCsrfProtectedLogout()
     {
         var client = _factory.CreateClient();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/config")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/routes")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/clusters")).StatusCode);
+
+        var invalidLogin = await client.PostAsJsonAsync("/auth/login", new { username = "admin", password = "wrong" });
+        Assert.Equal(HttpStatusCode.Unauthorized, invalidLogin.StatusCode);
+
+        var login = await client.PostAsJsonAsync("/auth/login", new { username = "admin", password = "test-dashboard-password" });
+        Assert.Equal(HttpStatusCode.NoContent, login.StatusCode);
+        var authCookie = Assert.Single(login.Headers.GetValues("Set-Cookie"));
+        Assert.Contains("httponly", authCookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("samesite=strict", authCookie, StringComparison.OrdinalIgnoreCase);
+        var status = await client.GetFromJsonAsync<AuthenticationStatus>("/auth/status");
+        Assert.True(status!.Authenticated);
+
+        await client.GetFromJsonAsync<CsrfTokenResponse>("/auth/csrf");
+        using var upstream = new HttpListener();
+        upstream.Prefixes.Add($"http://127.0.0.1:{_upstreamPort}/");
+        upstream.Start();
+        var upstreamRequestTask = upstream.GetContextAsync();
+        using var publicProxyRequest = new HttpRequestMessage(HttpMethod.Get, "/");
+        publicProxyRequest.Headers.Host = "static-test.example.com";
+        var proxyResponseTask = client.SendAsync(publicProxyRequest);
+        var upstreamRequest = await upstreamRequestTask.WaitAsync(TimeSpan.FromSeconds(5));
+        var forwardedCookies = upstreamRequest.Request.Headers["Cookie"] ?? "";
+        Assert.DoesNotContain("pefi.dashboard.auth", forwardedCookies, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("pefi.dashboard.csrf", forwardedCookies, StringComparison.OrdinalIgnoreCase);
+        upstreamRequest.Response.StatusCode = (int)HttpStatusCode.OK;
+        upstreamRequest.Response.Close();
+        using var proxyResponse = await proxyResponseTask;
+        Assert.Equal(HttpStatusCode.OK, proxyResponse.StatusCode);
+
+        var csrfRequired = await client.PostAsJsonAsync("/clusters", new { clusterId = "csrf-test", destinations = new Dictionary<string, string> { ["one"] = "http://localhost:1234" } });
+        Assert.Equal(HttpStatusCode.BadRequest, csrfRequired.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsync("/auth/logout", null)).StatusCode);
+
+        using var logout = await client.PostWithAntiforgeryAsync("/auth/logout");
+        Assert.Equal(HttpStatusCode.NoContent, logout.StatusCode);
+        status = await client.GetFromJsonAsync<AuthenticationStatus>("/auth/status");
+        Assert.False(status!.Authenticated);
+    }
+
+    [Fact]
+    public async Task AuthenticationCookie_IsSecureOutsideDevelopment()
+    {
+        using var productionFactory = _factory.WithWebHostBuilder(builder => builder.UseEnvironment("Production"));
+        using var client = productionFactory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost")
+        });
+
+        var response = await client.PostAsJsonAsync("/auth/login", new { username = "admin", password = "test-dashboard-password" });
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        var authCookie = Assert.Single(response.Headers.GetValues("Set-Cookie"));
+        Assert.Contains("secure", authCookie, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task GetConfig_ReturnsJsonWithRoutesAndClusters()
+    {
+        var client = await CreateAuthenticatedClientAsync();
         var response = await client.GetAsync("/config");
         response.EnsureSuccessStatusCode();
         var body = await response.Content.ReadFromJsonAsync<ConfigResponse>();
@@ -89,7 +156,7 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
     [Fact]
     public async Task GetConfig_IncludesStaticRoutesFromConfiguration()
     {
-        var client = _factory.CreateClient();
+        var client = await CreateAuthenticatedClientAsync();
         var response = await client.GetAsync("/config");
         response.EnsureSuccessStatusCode();
         var body = await response.Content.ReadFromJsonAsync<ConfigResponse>();
@@ -100,7 +167,7 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
     [Fact]
     public async Task GetConfig_ContentTypeIsJson()
     {
-        var client = _factory.CreateClient();
+        var client = await CreateAuthenticatedClientAsync();
         var response = await client.GetAsync("/config");
         Assert.Equal("application/json", response.Content.Headers.ContentType?.MediaType);
     }
@@ -108,8 +175,8 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
     [Fact]
     public async Task CreateCluster_ReturnsCreated()
     {
-        var client = _factory.CreateClient();
-        var response = await client.PostAsJsonAsync("/clusters", new
+        var client = await CreateAuthenticatedClientAsync();
+        var response = await PostJsonAsync(client, "/clusters", new
         {
             clusterId = "test-cluster",
             destinations = new Dictionary<string, string> { ["destination1"] = "http://host.docker.internal:9090" }
@@ -120,8 +187,8 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
     [Fact]
     public async Task CreateCluster_AppearsInConfig()
     {
-        var client = _factory.CreateClient();
-        await client.PostAsJsonAsync("/clusters", new
+        var client = await CreateAuthenticatedClientAsync();
+        await PostJsonAsync(client, "/clusters", new
         {
             clusterId = "cluster-for-config-test",
             destinations = new Dictionary<string, string> { ["destination1"] = "http://host.docker.internal:9091" }
@@ -136,15 +203,15 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
     [Fact]
     public async Task CreateRoute_WithExistingCluster_AddsRouteToConfig()
     {
-        var client = _factory.CreateClient();
+        var client = await CreateAuthenticatedClientAsync();
 
-        await client.PostAsJsonAsync("/clusters", new
+        await PostJsonAsync(client, "/clusters", new
         {
             clusterId = "my-cluster",
             destinations = new Dictionary<string, string> { ["destination1"] = "http://host.docker.internal:7070" }
         });
 
-        var createResponse = await client.PostAsJsonAsync("/routes", new
+        var createResponse = await PostJsonAsync(client, "/routes", new
         {
             routeId = "new-route",
             clusterId = "my-cluster",
@@ -163,8 +230,8 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
     [Fact]
     public async Task CreateRoute_WithNonExistentCluster_ReturnsUnprocessableEntity()
     {
-        var client = _factory.CreateClient();
-        var response = await client.PostAsJsonAsync("/routes", new
+        var client = await CreateAuthenticatedClientAsync();
+        var response = await PostJsonAsync(client, "/routes", new
         {
             routeId = "orphan-route",
             clusterId = "does-not-exist",
@@ -176,8 +243,8 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
     [Fact]
     public async Task CreateRoute_WithExistingRouteId_ReturnsConflict()
     {
-        var client = _factory.CreateClient();
-        var response = await client.PostAsJsonAsync("/routes", new
+        var client = await CreateAuthenticatedClientAsync();
+        var response = await PostJsonAsync(client, "/routes", new
         {
             routeId = "static-test",
             clusterId = "static-test",
@@ -189,8 +256,8 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
     [Fact]
     public async Task CreateCluster_WithoutDestinations_ReturnsBadRequest()
     {
-        var client = _factory.CreateClient();
-        var response = await client.PostAsJsonAsync("/clusters", new
+        var client = await CreateAuthenticatedClientAsync();
+        var response = await PostJsonAsync(client, "/clusters", new
         {
             clusterId = "empty-cluster",
             destinations = new Dictionary<string, string>()
@@ -201,12 +268,12 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
     [Fact]
     public async Task UpdateRoute_AndCluster_ChangesActiveAndPersistedConfiguration()
     {
-        var client = _factory.CreateClient();
-        (await client.PostAsJsonAsync("/clusters", new { clusterId = "edit-cluster", destinations = new Dictionary<string, string> { ["old"] = "http://localhost:1111" } })).EnsureSuccessStatusCode();
-        (await client.PostAsJsonAsync("/routes", new { routeId = "edit-route", clusterId = "edit-cluster", host = "old.example.com" })).EnsureSuccessStatusCode();
+        var client = await CreateAuthenticatedClientAsync();
+        (await PostJsonAsync(client, "/clusters", new { clusterId = "edit-cluster", destinations = new Dictionary<string, string> { ["old"] = "http://localhost:1111" } })).EnsureSuccessStatusCode();
+        (await PostJsonAsync(client, "/routes", new { routeId = "edit-route", clusterId = "edit-cluster", host = "old.example.com" })).EnsureSuccessStatusCode();
 
-        var clusterResponse = await client.PutAsJsonAsync("/clusters/edit-cluster", new { destinations = new Dictionary<string, string> { ["new"] = "http://localhost:2222" } });
-        var routeResponse = await client.PutAsJsonAsync("/routes/edit-route", new { clusterId = "static-test", host = "new.example.com", path = "/api/{**catch-all}" });
+        var clusterResponse = await PutJsonAsync(client, "/clusters/edit-cluster", new { destinations = new Dictionary<string, string> { ["new"] = "http://localhost:2222" } });
+        var routeResponse = await PutJsonAsync(client, "/routes/edit-route", new { clusterId = "static-test", host = "new.example.com", path = "/api/{**catch-all}" });
         Assert.Equal(HttpStatusCode.OK, clusterResponse.StatusCode);
         Assert.Equal(HttpStatusCode.OK, routeResponse.StatusCode);
 
@@ -219,7 +286,7 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
         Assert.Equal("http://localhost:2222", cluster.destinations!["new"].address);
 
         using var restartedFactory = _factory.WithWebHostBuilder(_ => { });
-        var restartedClient = restartedFactory.CreateClient();
+        var restartedClient = await CreateAuthenticatedClientAsync(restartedFactory);
         var reloaded = await restartedClient.GetFromJsonAsync<ConfigResponse>("/config");
         var reloadedRoute = Assert.Single(reloaded!.routes, r => r.routeId == "edit-route");
         Assert.Equal("new.example.com", Assert.Single(reloadedRoute.match!.hosts!));
@@ -231,21 +298,21 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
     [Fact]
     public async Task Update_RejectsStaticMissingAndInvalidEntries()
     {
-        var client = _factory.CreateClient();
+        var client = await CreateAuthenticatedClientAsync();
         var route = new { clusterId = "static-test", host = "example.com", path = (string?)null };
         var cluster = new { destinations = new Dictionary<string, string> { ["one"] = "http://localhost:1234" } };
-        Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync("/routes/static-test", route)).StatusCode);
-        Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync("/clusters/static-test", cluster)).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await client.PutAsJsonAsync("/routes/missing", route)).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await client.PutAsJsonAsync("/clusters/missing", cluster)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await PutJsonAsync(client, "/routes/static-test", route)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await PutJsonAsync(client, "/clusters/static-test", cluster)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await PutJsonAsync(client, "/routes/missing", route)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await PutJsonAsync(client, "/clusters/missing", cluster)).StatusCode);
 
-        (await client.PostAsJsonAsync("/clusters", new { clusterId = "valid", destinations = new Dictionary<string, string> { ["one"] = "http://localhost:1234" } })).EnsureSuccessStatusCode();
-        (await client.PostAsJsonAsync("/routes", new { routeId = "valid", clusterId = "valid", host = "valid.example.com" })).EnsureSuccessStatusCode();
-        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await client.PutAsJsonAsync("/routes/valid", new { clusterId = "missing", host = "valid.example.com" })).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync("/routes/valid", new { clusterId = "valid", host = "invalid host!" })).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync("/routes/valid", new { clusterId = "valid", host = "valid.example.com", path = "/invalid/{" })).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync("/clusters/valid", new { destinations = new Dictionary<string, string> { ["one"] = "not-a-url" } })).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync("/clusters/valid", new { destinations = new Dictionary<string, string> { ["one"] = "http://localhost:1", [" ONE "] = "http://localhost:2" } })).StatusCode);
+        (await PostJsonAsync(client, "/clusters", new { clusterId = "valid", destinations = new Dictionary<string, string> { ["one"] = "http://localhost:1234" } })).EnsureSuccessStatusCode();
+        (await PostJsonAsync(client, "/routes", new { routeId = "valid", clusterId = "valid", host = "valid.example.com" })).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await PutJsonAsync(client, "/routes/valid", new { clusterId = "missing", host = "valid.example.com" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await PutJsonAsync(client, "/routes/valid", new { clusterId = "valid", host = "invalid host!" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await PutJsonAsync(client, "/routes/valid", new { clusterId = "valid", host = "valid.example.com", path = "/invalid/{" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await PutJsonAsync(client, "/clusters/valid", new { destinations = new Dictionary<string, string> { ["one"] = "not-a-url" } })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await PutJsonAsync(client, "/clusters/valid", new { destinations = new Dictionary<string, string> { ["one"] = "http://localhost:1", [" ONE "] = "http://localhost:2" } })).StatusCode);
         var config = await client.GetFromJsonAsync<ConfigResponse>("/config");
         Assert.Equal("valid.example.com", Assert.Single(Assert.Single(config!.routes, r => r.routeId == "valid").match!.hosts!));
         Assert.Equal("http://localhost:1234", Assert.Single(config.clusters, c => c.clusterId == "valid").destinations!["one"].address);
@@ -254,13 +321,13 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
     [Fact]
     public async Task Update_WhenPersistedRecordDisappears_DoesNotChangeActiveConfiguration()
     {
-        var client = _factory.CreateClient();
-        (await client.PostAsJsonAsync("/clusters", new { clusterId = "vanished", destinations = new Dictionary<string, string> { ["one"] = "http://localhost:1234" } })).EnsureSuccessStatusCode();
+        var client = await CreateAuthenticatedClientAsync();
+        (await PostJsonAsync(client, "/clusters", new { clusterId = "vanished", destinations = new Dictionary<string, string> { ["one"] = "http://localhost:1234" } })).EnsureSuccessStatusCode();
         var dataStore = _factory.Services.GetRequiredService<IDataStore>();
         dataStore.Update<PersistedCluster>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<Expression<Func<PersistedCluster, bool>>>(), Arg.Any<PersistedCluster>())
             .Returns(Task.FromResult<PersistedCluster?>(null));
 
-        var response = await client.PutAsJsonAsync("/clusters/vanished", new { destinations = new Dictionary<string, string> { ["new"] = "http://localhost:5678" } });
+        var response = await PutJsonAsync(client, "/clusters/vanished", new { destinations = new Dictionary<string, string> { ["new"] = "http://localhost:5678" } });
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
         var config = await client.GetFromJsonAsync<ConfigResponse>("/config");
         Assert.Equal("http://localhost:1234", Assert.Single(config!.clusters, c => c.clusterId == "vanished").destinations!["one"].address);
@@ -272,4 +339,32 @@ public class ConfigEndpointTests : IClassFixture<WebApplicationFactory<Program>>
     private record MatchEntry(string[]? hosts, string? path);
     private record ClusterEntry(string clusterId, Dictionary<string, DestinationEntry>? destinations);
     private record DestinationEntry(string? address);
+    private record AuthenticationStatus(bool Authenticated);
+
+    private async Task<HttpClient> CreateAuthenticatedClientAsync(WebApplicationFactory<Program>? factory = null)
+    {
+        var client = (factory ?? _factory).CreateClient();
+        var response = await client.PostAsJsonAsync("/auth/login", new
+        {
+            username = "admin",
+            password = "test-dashboard-password"
+        });
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        return client;
+    }
+
+    private static Task<HttpResponseMessage> PostJsonAsync<T>(HttpClient client, string path, T body)
+        => client.PostJsonWithAntiforgeryAsync(path, body);
+
+    private static Task<HttpResponseMessage> PutJsonAsync<T>(HttpClient client, string path, T body)
+        => client.PutJsonWithAntiforgeryAsync(path, body);
+
+    private static int GetAvailablePort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
+    }
+
+    private record CsrfTokenResponse(string? RequestToken);
 }

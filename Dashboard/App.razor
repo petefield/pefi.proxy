@@ -1,11 +1,37 @@
-<Router AppAssembly="@typeof(App).Assembly">
-    <Found Context="routeData">
-        <RouteView RouteData="@routeData" DefaultLayout="@typeof(MainLayout)"/>
-        <FocusOnNavigate RouteData="@routeData" Selector="h1" />
-    </Found>
-    <NotFound>
-        <LayoutView Layout="@typeof(MainLayout)">
-            <p role="alert">Sorry, there's nothing at this address.</p>
-        </LayoutView>
-    </NotFound>
-</Router>
+@inject HttpClient Http
+@inject NavigationManager Navigation
+
+@if (!initialized)
+{
+    <p><em>Checking dashboard sign-in...</em></p>
+}
+else
+{
+    <Router AppAssembly="@typeof(App).Assembly">
+        <Found Context="routeData">
+            <RouteView RouteData="@routeData" DefaultLayout="@typeof(MainLayout)" />
+            <FocusOnNavigate RouteData="@routeData" Selector="h1" />
+        </Found>
+        <NotFound>
+            <LayoutView Layout="@typeof(MainLayout)">
+                <p role="alert">Sorry, there's nothing at this address.</p>
+            </LayoutView>
+        </NotFound>
+    </Router>
+}
+
+@code {
+    private bool initialized;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var status = await Http.GetFromJsonAsync<AuthenticationStatus>("/auth/status");
+        var currentPath = Navigation.ToBaseRelativePath(Navigation.Uri).Split('?', 2)[0].TrimEnd('/');
+        if (status?.Authenticated != true && !string.Equals(currentPath, "login", StringComparison.OrdinalIgnoreCase))
+            Navigation.NavigateTo("login", replace: true);
+
+        initialized = true;
+    }
+
+    private sealed record AuthenticationStatus(bool Authenticated);
+}

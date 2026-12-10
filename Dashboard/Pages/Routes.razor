@@ -197,7 +197,7 @@ else if (config is not null)
         editError = null;
         try
         {
-            var response = await Http.PutAsJsonAsync($"/routes/{Uri.EscapeDataString(editRouteForm.RouteId)}",
+            var response = await Http.PutJsonWithAntiforgeryAsync($"/routes/{Uri.EscapeDataString(editRouteForm.RouteId)}",
                 new UpdateRouteRequest(editRouteForm.ClusterId, editRouteForm.Host, editRouteForm.Path));
             if (!response.IsSuccessStatusCode)
             {
@@ -227,7 +227,7 @@ else if (config is not null)
 
         try
         {
-            var response = await Http.PostAsJsonAsync("/routes", new CreateRouteRequest(
+            var response = await Http.PostJsonWithAntiforgeryAsync("/routes", new CreateRouteRequest(
                 createRouteForm.RouteId,
                 createRouteForm.ClusterId,
                 createRouteForm.Host,

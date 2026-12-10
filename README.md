@@ -55,6 +55,10 @@ Configuration is loaded from `appsettings.json`, environment-specific overrides 
 | `Messaging:address` | `Messaging__address` | RabbitMQ broker hostname or IP |
 | `Messaging:username` | `Messaging__username` | RabbitMQ username |
 | `Messaging:password` | `Messaging__password` | RabbitMQ password |
+| `DashboardAuth:Username` | `DashboardAuth__Username` | Single dashboard administrator username |
+| `DashboardAuth:Password` | `DashboardAuth__Password` | Dashboard administrator password; required at startup |
+
+The dashboard and its configuration APIs require sign-in. Configure a strong, unique password in your ignored `.env` file or provide it through your deployment secret manager; the application refuses to start if either credential is missing. For example, generate a password with `openssl rand -base64 36`. Do not commit the password. Sign-in uses an HTTP-only, same-site cookie, and state-changing management requests require an antiforgery token. In production the auth cookie is marked `Secure`, so serve the dashboard over HTTPS. Public reverse-proxy traffic remains unauthenticated.
 
 ### TLS termination
 
@@ -136,12 +140,13 @@ The quickest way to run the proxy:
 ```bash
 # Copy the example env file and edit as needed
 cp .env.example .env
+# Set DashboardAuth__Username and DashboardAuth__Password in .env before starting
 
 # Start the proxy
 docker compose up -d
 ```
 
-This starts **pefi.proxy** on `http://localhost:5053` (dashboard at `/dashboard`, config API at `/config`, reverse proxy). RabbitMQ is expected to be running separately. Configure routes in the `.env` file.
+This starts **pefi.proxy** on `http://localhost:5053` (dashboard at `/dashboard`, config API at `/config`, reverse proxy). Use HTTPS for dashboard sign-in in production. RabbitMQ is expected to be running separately. Configure routes in the `.env` file.
 
 To stop:
 

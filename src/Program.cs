@@ -1,5 +1,12 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using System.Security.Claims;
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.RateLimiting;
 using Serilog;
 using Serilog.Enrichers.Span;
 using Serilog.Formatting.Compact;
@@ -12,11 +19,17 @@ using PeFi.Proxy.Models;
 using Yarp.ReverseProxy.Configuration;
 using Yarp.ReverseProxy.Model;
 
+const string DashboardAuthenticationCookieName = "pefi.dashboard.auth";
+const string DashboardAntiforgeryCookieName = "pefi.dashboard.csrf";
+
 var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.AddEnvironmentVariables();
 builder.Configuration.AddJsonFile("appsettings.json", optional: true, reloadOnChange: true);
 builder.Configuration.AddJsonFile("appsettings.Development.json", optional: true, reloadOnChange: true);
 
+var cookieSecurePolicy = builder.Environment.IsDevelopment()
+    ? CookieSecurePolicy.SameAsRequest
+    : CookieSecurePolicy.Always;
 
 builder.Host.UseSerilog((ctx, cfg) => cfg
     .ReadFrom.Configuration(ctx.Configuration)
@@ -52,6 +65,64 @@ builder.WebHost.ConfigureKestrel(options =>
 
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
+builder.Services.AddSingleton<IPasswordHasher<string>, PasswordHasher<string>>();
+builder.Services.AddSingleton(serviceProvider =>
+{
+    var configuration = serviceProvider.GetRequiredService<IConfiguration>();
+    var username = configuration["DashboardAuth:Username"];
+    var password = configuration["DashboardAuth:Password"];
+    if (string.IsNullOrWhiteSpace(username) || string.IsNullOrWhiteSpace(password))
+        throw new InvalidOperationException("DashboardAuth:Username and DashboardAuth:Password must be configured.");
+
+    var hasher = serviceProvider.GetRequiredService<IPasswordHasher<string>>();
+    return new DashboardCredentials(username, hasher.HashPassword(username, password));
+});
+builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+    .AddCookie(options =>
+    {
+        options.Cookie.Name = DashboardAuthenticationCookieName;
+        options.Cookie.HttpOnly = true;
+        options.Cookie.IsEssential = true;
+        options.Cookie.SameSite = SameSiteMode.Strict;
+        options.Cookie.SecurePolicy = cookieSecurePolicy;
+        options.Cookie.Path = "/";
+        options.ExpireTimeSpan = TimeSpan.FromHours(8);
+        options.SlidingExpiration = true;
+        options.Events.OnRedirectToLogin = context =>
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return Task.CompletedTask;
+        };
+        options.Events.OnRedirectToAccessDenied = context =>
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return Task.CompletedTask;
+        };
+    });
+builder.Services.AddAuthorization();
+builder.Services.AddAntiforgery(options =>
+{
+    options.HeaderName = "X-CSRF-TOKEN";
+    options.Cookie.Name = DashboardAntiforgeryCookieName;
+    options.Cookie.HttpOnly = true;
+    options.Cookie.SameSite = SameSiteMode.Strict;
+    options.Cookie.SecurePolicy = cookieSecurePolicy;
+    options.Cookie.Path = "/";
+});
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy("dashboard-login", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 5,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
+});
 
 var meter = new Meter("pefi.proxy");
 var requestCounter = meter.CreateCounter<long>(
@@ -102,6 +173,7 @@ builder.Services.AddHostedService<ProxyConfig>();
 builder.Services.AddSingleton(new SemaphoreSlim(1, 1));
 
 var app = builder.Build();
+_ = app.Services.GetRequiredService<DashboardCredentials>();
 if (tlsCertificateSelector.HasCertificates)
     app.Lifetime.ApplicationStopping.Register(tlsCertificateSelector.Dispose);
 
@@ -117,21 +189,68 @@ app.MapGet("/config", (InMemoryConfigProvider memoryConfigProvider, IProxyConfig
         ReadOnlyClusterIds = appSettingsConfig.Clusters.Select(c => c.ClusterId),
     };
 }).WithName("Get Current Config")
-.WithOpenApi();
+.WithOpenApi()
+.RequireAuthorization();
 
 app.MapGet("/clusters", async (IDataStore dataStore) =>
 {
     var clusters = await dataStore.Get<PersistedCluster>("pefi", "clusters");
     return Results.Ok(clusters);
 }).WithName("Get Clusters")
-.WithOpenApi();
+.WithOpenApi()
+.RequireAuthorization();
 
 app.MapGet("/routes", async (IDataStore dataStore) =>
 {
     var routes = await dataStore.Get<PersistedRoute>("pefi", "routes");
     return Results.Ok(routes);
 }).WithName("Get Routes")
-.WithOpenApi();
+.WithOpenApi()
+.RequireAuthorization();
+
+app.MapGet("/auth/status", (HttpContext context) => Results.Ok(new
+{
+    authenticated = context.User.Identity?.IsAuthenticated == true,
+    username = context.User.Identity?.Name
+}))
+.AllowAnonymous()
+.WithName("Get Dashboard Authentication Status");
+
+app.MapGet("/auth/csrf", (HttpContext context, IAntiforgery antiforgery) =>
+{
+    var tokens = antiforgery.GetAndStoreTokens(context);
+    return Results.Ok(new { requestToken = tokens.RequestToken });
+})
+.RequireAuthorization()
+.WithName("Get Dashboard Antiforgery Token");
+
+app.MapPost("/auth/login", async (DashboardLoginRequest request, DashboardCredentials credentials, HttpContext context, IPasswordHasher<string> hasher) =>
+{
+    var passwordIsValid = hasher.VerifyHashedPassword(credentials.Username, credentials.PasswordHash, request.Password ?? "")
+        != PasswordVerificationResult.Failed;
+    if (!string.Equals(request.Username, credentials.Username, StringComparison.Ordinal) || !passwordIsValid)
+        return Results.Unauthorized();
+
+    var identity = new ClaimsIdentity(
+        [new Claim(ClaimTypes.Name, credentials.Username)],
+        CookieAuthenticationDefaults.AuthenticationScheme);
+    await context.SignInAsync(
+        CookieAuthenticationDefaults.AuthenticationScheme,
+        new ClaimsPrincipal(identity),
+        new AuthenticationProperties { IsPersistent = true });
+    return Results.NoContent();
+})
+.AllowAnonymous()
+.RequireRateLimiting("dashboard-login")
+.WithName("Dashboard Login");
+
+app.MapPost("/auth/logout", async (HttpContext context) =>
+{
+    await context.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+    return Results.NoContent();
+})
+.RequireAuthorization()
+.WithName("Dashboard Logout");
 
 app.MapPost("/clusters", async (CreateClusterRequest request, InMemoryConfigProvider memoryConfigProvider, IProxyConfigProvider appSettingsConfigProvider, IDataStore dataStore, SemaphoreSlim configLock, CancellationToken cancellationToken) =>
 {
@@ -187,7 +306,8 @@ app.MapPost("/clusters", async (CreateClusterRequest request, InMemoryConfigProv
     }
 })
 .WithName("Create Cluster")
-.WithOpenApi();
+.WithOpenApi()
+.RequireAuthorization();
 
 app.MapPost("/routes", async (CreateRouteRequest request, InMemoryConfigProvider memoryConfigProvider, IProxyConfigProvider appSettingsConfigProvider, IDataStore dataStore, SemaphoreSlim configLock, CancellationToken cancellationToken) =>
 {
@@ -253,7 +373,8 @@ app.MapPost("/routes", async (CreateRouteRequest request, InMemoryConfigProvider
     }
 })
 .WithName("Create Route")
-.WithOpenApi();
+.WithOpenApi()
+.RequireAuthorization();
 
 app.MapPut("/routes/{routeId}", async (string routeId, UpdateRouteRequest request, InMemoryConfigProvider memoryConfigProvider, IProxyConfigProvider appSettingsConfigProvider, IConfigValidator validator, IDataStore dataStore, SemaphoreSlim configLock, CancellationToken cancellationToken) =>
 {
@@ -314,7 +435,8 @@ app.MapPut("/routes/{routeId}", async (string routeId, UpdateRouteRequest reques
 })
 .WithName("Update Route")
 .WithSummary("Update a database-backed route")
-.WithOpenApi();
+.WithOpenApi()
+.RequireAuthorization();
 
 app.MapPut("/clusters/{clusterId}", async (string clusterId, UpdateClusterRequest request, InMemoryConfigProvider memoryConfigProvider, IProxyConfigProvider appSettingsConfigProvider, IConfigValidator validator, IDataStore dataStore, SemaphoreSlim configLock, CancellationToken cancellationToken) =>
 {
@@ -366,7 +488,8 @@ app.MapPut("/clusters/{clusterId}", async (string clusterId, UpdateClusterReques
 })
 .WithName("Update Cluster")
 .WithSummary("Update a database-backed cluster")
-.WithOpenApi();
+.WithOpenApi()
+.RequireAuthorization();
 
 app.UseBlazorFrameworkFiles("/dashboard");
 app.UseStaticFiles();
@@ -374,8 +497,57 @@ app.UseSwagger();
 app.UseSwaggerUI();
 app.UseRouting();
 app.UseOpenTelemetryPrometheusScrapingEndpoint();
+app.UseRateLimiter();
+app.UseAuthentication();
+app.UseAuthorization();
+app.Use(async (context, next) =>
+{
+    var path = context.Request.Path;
+    var isProtectedApi = path.StartsWithSegments("/routes")
+        || path.StartsWithSegments("/clusters")
+        || path.Equals("/auth/logout");
+    var isUnsafeMethod = HttpMethods.IsPost(context.Request.Method)
+        || HttpMethods.IsPut(context.Request.Method)
+        || HttpMethods.IsPatch(context.Request.Method)
+        || HttpMethods.IsDelete(context.Request.Method);
+    if (isProtectedApi && isUnsafeMethod)
+    {
+        try
+        {
+            await context.RequestServices.GetRequiredService<IAntiforgery>().ValidateRequestAsync(context);
+        }
+        catch (AntiforgeryValidationException)
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            await context.Response.WriteAsJsonAsync(new { error = "A valid antiforgery token is required." });
+            return;
+        }
+    }
+
+    await next();
+});
 app.MapReverseProxy(pipeline =>
 {
+    pipeline.Use(async (context, next) =>
+    {
+        if (context.Request.Headers.TryGetValue("Cookie", out var cookieHeaders))
+        {
+            context.Request.Headers.Cookie = string.Join("; ",
+                cookieHeaders
+                    .SelectMany(header => header?.Split(';') ?? [])
+                    .Select(cookie => cookie.Trim())
+                    .Where(cookie =>
+                    {
+                        var separator = cookie.IndexOf('=');
+                        var name = separator < 0 ? cookie : cookie[..separator].Trim();
+                        return !string.Equals(name, DashboardAuthenticationCookieName, StringComparison.OrdinalIgnoreCase)
+                            && !string.Equals(name, DashboardAntiforgeryCookieName, StringComparison.OrdinalIgnoreCase);
+                    }));
+        }
+
+        await next();
+    });
+
     pipeline.Use(async (context, next) =>
     {
         var start = DateTime.UtcNow;
@@ -408,5 +580,7 @@ public record CreateRouteResponse(string RouteId, string ClusterId, string Host,
 public sealed record UpdateRouteRequest(string? ClusterId, string? Host, string? Path);
 /// <summary>Destinations to replace on a database-backed cluster.</summary>
 public sealed record UpdateClusterRequest(Dictionary<string, string>? Destinations);
+public sealed record DashboardLoginRequest(string? Username, string? Password);
+public sealed record DashboardCredentials(string Username, string PasswordHash);
 
 public partial class Program { }

@@ -229,7 +229,7 @@ else if (clusters is not null)
                     return;
                 }
             }
-            var response = await Http.PutAsJsonAsync($"/clusters/{Uri.EscapeDataString(editClusterForm.ClusterId)}",
+            var response = await Http.PutJsonWithAntiforgeryAsync($"/clusters/{Uri.EscapeDataString(editClusterForm.ClusterId)}",
                 new UpdateClusterRequest(destinations));
             if (!response.IsSuccessStatusCode)
             {
@@ -269,7 +269,7 @@ else if (clusters is not null)
                 return;
             }
 
-            var response = await Http.PostAsJsonAsync("/clusters", new CreateClusterRequest(
+            var response = await Http.PostJsonWithAntiforgeryAsync("/clusters", new CreateClusterRequest(
                 createClusterForm.ClusterId,
                 destinations));
 

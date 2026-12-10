@@ -1,4 +1,7 @@
 @inherits LayoutComponentBase
+@inject HttpClient Http
+@inject NavigationManager Navigation
+
 <div class="page">
     <div class="sidebar">
         <NavMenu />
@@ -7,10 +10,38 @@
     <main>
         <div class="top-row">
             <a href="swagger" target="_blank">API Docs</a>
+            <button class="route-action-button route-action-button-sm" @onclick="SignOutAsync">Sign out</button>
         </div>
 
         <article class="content">
             @Body
         </article>
+        @if (signOutError is not null)
+        {
+            <div class="alert alert-danger mt-3" role="alert">@signOutError</div>
+        }
     </main>
 </div>
+
+@code {
+    private string? signOutError;
+
+    private async Task SignOutAsync()
+    {
+        signOutError = null;
+        try
+        {
+            using var response = await Http.PostWithAntiforgeryAsync("/auth/logout");
+            if (!response.IsSuccessStatusCode)
+            {
+                signOutError = $"Sign out failed (HTTP {(int)response.StatusCode}).";
+                return;
+            }
+            Navigation.NavigateTo("login", forceLoad: true);
+        }
+        catch (Exception ex)
+        {
+            signOutError = ex.Message;
+        }
+    }
+}

@@ -1,0 +1,80 @@
+@page "/login"
+@layout LoginLayout
+@inject HttpClient Http
+@inject NavigationManager Navigation
+
+<PageTitle>Sign in - PeFi Proxy</PageTitle>
+
+<div class="route-form-card login-card">
+    <h1>Sign in</h1>
+    <p>Sign in to manage proxy routes and clusters.</p>
+    <form @onsubmit="LoginAsync" @onsubmit:preventDefault>
+        <div class="route-form-grid">
+            <label>
+                Username
+                <InputText class="form-control" autocomplete="username" @bind-Value="username" />
+            </label>
+            <label>
+                Password
+                <InputText class="form-control" type="password" autocomplete="current-password" @bind-Value="password" />
+            </label>
+        </div>
+        <button class="route-action-button route-submit-button" type="submit" disabled="@submitting">
+            @(submitting ? "Signing in..." : "Sign in")
+        </button>
+    </form>
+
+    @if (error is not null)
+    {
+        <div class="alert alert-danger mt-3" role="alert">@error</div>
+    }
+</div>
+
+@code {
+    private string? username;
+    private string? password;
+    private string? error;
+    private bool submitting;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var status = await Http.GetFromJsonAsync<AuthenticationStatus>("/auth/status");
+        if (status?.Authenticated == true)
+            Navigation.NavigateTo("", replace: true);
+    }
+
+    private async Task LoginAsync()
+    {
+        error = null;
+        submitting = true;
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/auth/login")
+            {
+                Content = System.Net.Http.Json.JsonContent.Create(new LoginRequest(username, password))
+            };
+            request.SetBrowserRequestCredentials(BrowserRequestCredentials.SameOrigin);
+            using var response = await Http.SendAsync(request);
+            if (!response.IsSuccessStatusCode)
+            {
+                error = response.StatusCode == System.Net.HttpStatusCode.Unauthorized
+                    ? "The username or password is incorrect."
+                    : $"Sign-in failed (HTTP {(int)response.StatusCode}).";
+                return;
+            }
+
+            Navigation.NavigateTo("", forceLoad: true);
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            submitting = false;
+        }
+    }
+
+    private sealed record LoginRequest(string? Username, string? Password);
+    private sealed record AuthenticationStatus(bool Authenticated);
+}
