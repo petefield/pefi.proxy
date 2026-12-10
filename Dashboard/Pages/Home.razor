@@ -113,17 +113,6 @@
                 <span class="home-stat-label">Destinations</span>
                 <span class="home-stat-note">Across all configured clusters</span>
             </a>
-            <div class="home-stat-card home-stat-card-static" style="--home-stagger: 210ms">
-                <span class="home-stat-icon home-stat-icon-amber" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
-                        <path d="M12 3 19 6v5c0 4.5-2.9 8-7 10-4.1-2-7-5.5-7-10V6l7-3Z" />
-                        <path d="m9 12 2 2 4-4" />
-                    </svg>
-                </span>
-                <span class="home-stat-value">@ReadOnlyEntryCount</span>
-                <span class="home-stat-label">Read-only entries</span>
-                <span class="home-stat-note">Loaded from configuration files</span>
-            </div>
         </section>
 
         <section class="home-topology-section" aria-labelledby="topology-title">
@@ -242,7 +231,7 @@
     else if (loading)
     {
         <section class="home-stat-grid home-stat-grid-loading" aria-label="Loading configuration" aria-busy="true">
-            @for (var index = 0; index < 4; index++)
+            @for (var index = 0; index < 3; index++)
             {
                 <div class="home-stat-skeleton" aria-hidden="true">
                     <span></span>
@@ -265,9 +254,6 @@
 
     private int DestinationCount
         => config?.Clusters.Sum(cluster => cluster.Destinations?.Count ?? 0) ?? 0;
-
-    private int ReadOnlyEntryCount
-        => config is null ? 0 : config.ReadOnlyRouteIds.Length + config.ReadOnlyClusterIds.Length;
 
     private string StatusLabel
         => loading ? "Loading configuration"
